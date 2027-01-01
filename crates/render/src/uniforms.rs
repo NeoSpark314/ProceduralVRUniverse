@@ -23,6 +23,7 @@ pub struct Globals {
     pub sun_x: [f32; 4],
     pub sun_y: [f32; 4],
     pub shade: [[f32; 4]; 2],
+    pub piles: [[f32; 4]; 8],
     pub pal: [[f32; 4]; 8],
 }
 

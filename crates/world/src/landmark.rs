@@ -86,10 +86,10 @@ const CAVE_DEPTH: f32 = 0.28;
 fn cave_rings(r: &mut Rng) -> [[Vec3; CORNERS]; RINGS] {
     let mut f = |a: f64, b: f64| r.range(a, b) as f32;
     let fl = CAVE_FLOOR;
-    let outer = [(0.0, 0.40), (0.55, 0.34), (0.90, 0.29), (1.0, 0.19), (1.0, -0.17), (0.93, -0.28), (0.52, -0.35), (0.0, -0.39)];
-    let mouth = [(fl, 0.10), (fl + 0.06, 0.145), (fl + 0.14, 0.12), (fl + 0.20, 0.045), (fl + 0.19, -0.055), (fl + 0.13, -0.125), (fl + 0.05, -0.14), (fl, -0.09)];
+    let outer = [(0.0, 0.52), (0.52, 0.41), (0.86, 0.33), (1.05, 0.13), (0.99, -0.14), (0.84, -0.31), (0.55, -0.40), (0.0, -0.50)];
+    let mouth = [(fl, 0.14), (fl + 0.07, 0.195), (fl + 0.16, 0.16), (fl + 0.235, 0.06), (fl + 0.225, -0.07), (fl + 0.15, -0.165), (fl + 0.06, -0.19), (fl, -0.13)];
     // Distance along the axis, size, and whether the outline is that of the hall.
-    let rows = [(-1.0, 0.0, false), (-0.96, 0.96, false), (0.0, 1.06, false), (0.84, 1.0, false), (1.0, 0.90, false), (1.03, 1.0, true), (0.55, 1.45, true), (-0.35, 1.25, true), (-0.62, 0.0, true)];
+    let rows = [(-1.0, 0.0, false), (-0.96, 0.96, false), (0.0, 1.06, false), (0.84, 1.0, false), (1.0, 0.90, false), (1.03, 1.0, true), (0.55, 1.30, true), (-0.35, 1.20, true), (-0.62, 0.0, true)];
     rows.map(|(x, size, hall)| {
         std::array::from_fn(|k| {
             let (y, z) = if hall { mouth[k] } else { outer[k] };
@@ -164,6 +164,7 @@ fn key_rings(shape: Shape, r: &mut Rng) -> [[Vec3; CORNERS]; RINGS] {
         angle += gaps[i];
         Vec2::new(a.cos(), a.sin() * flat) * f(0.88, 1.10)
     });
+    let chips: [f32; CORNERS] = std::array::from_fn(|_| if f(0.0, 1.0) < 0.35 { f(0.015, 0.045) } else { 0.0 });
     let widest = outline.iter().map(|c| c.x).fold(0.0, f32::max);
     rows.map(|Ring(y, size, out, shift, raise)| {
         // Every ring wanders a little, so no face is perfectly straight from foot to top.
@@ -172,6 +173,8 @@ fn key_rings(shape: Shape, r: &mut Rng) -> [[Vec3; CORNERS]; RINGS] {
             let c = outline[k];
             let side = (c.x / widest).max(0.0);
             let x = c.x * size + side * out + shift + dx * size.min(1.0);
+            // Some corners of the top have broken off.
+            let y = y - if (0.95..1.0).contains(&y) { chips[k] } else { 0.0 };
             Vec3::new(x * half, y + raise * side + if y > 0.0 && y < 0.9 { f(-0.012, 0.012) } else { 0.0 }, (c.y * size + dz * size.min(1.0)) * half)
         })
     })
@@ -190,8 +193,8 @@ impl Model {
         let rings = key_rings(shape, &mut r);
         let mut pos = vec![Vec3::ZERO; MODEL_VERTS];
         // Deep vertical cracks: on a few faces, a strip of the sheet moves inwards.
-        let cracks: Vec<(usize, usize, usize, f32)> = (0..5)
-            .map(|_| ((r.u64() as usize % CORNERS) * 8 + 2 + r.u64() as usize % 4, r.u64() as usize % 30, 14 + r.u64() as usize % 26, r.range(0.010, 0.022) as f32))
+        let cracks: Vec<(usize, usize, usize, f32)> = (0..3)
+            .map(|_| ((r.u64() as usize % CORNERS) * 8 + 2 + r.u64() as usize % 4, r.u64() as usize % 30, 14 + r.u64() as usize % 26, r.range(0.018, 0.034) as f32))
             .collect();
         for j in 0..SIDE {
             for i in 0..SIDE {
@@ -204,6 +207,9 @@ impl Model {
                         p += Vec3::new((h & 255) as f32 - 128.0, ((h >> 8) & 255) as f32 - 128.0, ((h >> 16) & 255) as f32 - 128.0) * (if j > 36 { 0.030 } else { 0.022 } / 255.0);
                     }
                 } else if j > 0 && j < 50 {
+                    // Layers stand out or back by a few percent of the width.
+                    let step = crate::noise::hash([(j / 2) as i32, (i % GRID / 16) as i32, index as i32 + 77].into()) as f32 / u32::MAX as f32;
+                    p *= Vec3::new(1.0 + (step - 0.5) * 0.10, 1.0, 1.0 + (step - 0.5) * 0.10);
                     let axis = (0..CORNERS).map(|k| rings[(j / 8).min(RINGS - 2)][k]).sum::<Vec3>() / CORNERS as f32;
                     for &(col, from, rows, depth) in &cracks {
                         if i % GRID == col && (from..from + rows).contains(&j) {
@@ -245,16 +251,19 @@ impl Model {
             .collect();
         let reach = pos.iter().map(|p| Vec2::new(p.x, p.z).length()).fold(0.0, f32::max);
         let mut plants = Vec::new();
-        for _ in 0..[5, 5, 9, 0][index % 4] {
+        for cluster in 0..[3, 2, 3, 0][index % 4] {
             // On a side wall, or on the rim of the top.
-            let (i, rim) = (r.u64() as usize % GRID, r.f() < 0.3);
+            let (i, rim) = (r.u64() as usize % GRID, cluster == 0);
             let j = if rim { 52 } else { 14 + r.u64() as usize % 26 };
             let p = pos[j * SIDE + i];
             let out = if rim { Vec3::Y } else { (crate::terrain::oct_decode(verts[j * SIDE + i].normal) * Vec3::new(1.0, 0.0, 1.0)).normalize_or(Vec3::X) };
-            let size = r.range(0.022, 0.050) as f32;
-            for k in 0..if rim { 1 } else { 1 + r.u64() as usize % 3 } {
-                let s = size * (1.0 - 0.22 * k as f32);
-                let base = p + Vec3::Y * (k as f32 * -size * 0.75) + if rim { Vec3::ZERO } else { -out * s * 0.2 };
+            let size = r.range(0.020, 0.032) as f32;
+            for k in 0..3 + r.u64() as usize % 5 {
+                let s = size * [1.0, 0.55, 0.75, 0.40, 0.62, 0.35, 0.48][k] * r.range(0.85, 1.15) as f32;
+                // Neighbours sit on the same wall, a little aside and above or below; on the rim they stand side by side.
+                let (ni, nj) = ((i + [0, 1, GRID - 1, 2, GRID - 2, 1, 0][k]) % GRID, if rim { j } else { j.saturating_sub([0, 1, 2, 3, 1, 4, 5][k]).max(6) });
+                let p = if k == 0 { p } else { pos[nj * SIDE + ni] };
+                let base = p + if rim { Vec3::ZERO } else { -out * s * 0.2 };
                 let hub = if rim { base + Vec3::Y * s * 0.9 } else { base + out * s * 0.75 + Vec3::Y * s * 0.25 };
                 plate(&mut plants, base, hub, s);
             }
@@ -508,7 +517,7 @@ mod tests {
             let n = crate::terrain::oct_decode(side.normal);
             assert!(n.x * side.pos[0] + n.z * side.pos[2] > 0.0);
             assert!(v > 0.0, "volume {v}");
-            assert!(m.reach < 0.55, "reach {}", m.reach);
+            assert!(m.reach < 0.62, "reach {}", m.reach);
         }
     }
 

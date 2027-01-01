@@ -115,6 +115,13 @@ impl Landmarks {
         self.shade_key = [None; 2];
     }
 
+    /// The groups nearest to the head, with the size of the cloud bank around each.
+    pub fn piles(&self, head: DVec3, sea_level: f64) -> [[f32; 4]; 8] {
+        let mut near: Vec<_> = self.places.iter().filter(|l| l.leader).map(|l| (l.dir * sea_level - head, l.height * 0.62)).collect();
+        near.sort_unstable_by(|a, b| a.0.length_squared().total_cmp(&b.0.length_squared()));
+        std::array::from_fn(|i| near.get(i).map_or([0.0; 4], |(p, h)| p.as_vec3().extend(*h as f32).to_array()))
+    }
+
     fn rock(l: &Landmark, radius: f64, from: DVec3) -> Rock {
         Rock {
             foot: (l.dir * (radius + l.foot) - from).as_vec3().to_array(),

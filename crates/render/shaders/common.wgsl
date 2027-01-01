@@ -18,6 +18,7 @@ struct Globals {
     sun_x: vec4f,     // two axes across the sunlight, for shadow maps
     sun_y: vec4f,
     shade: array<vec4f, 2>, // per shadow map: 1 / half size, offsets along sun_x, sun_y and sun
+    piles: array<vec4f, 8>, // groups of rocks near the head: centre against the head, radius
     pal: array<vec4f, 8>, // lush, dry, rock, strata, sand, snow, shallow, deep
 }
 struct Body {
@@ -81,7 +82,7 @@ fn landmark_shadow(rel: vec3f) -> f32 {
     return out;
 }
 fn sea_cover(radial: vec3f) -> f32 { return textureSampleLevel(t_cloud, lin, radial, 0.0).b; }
-const CLOUD_TINT = vec3f(1.04, 0.96, 0.84);
+const CLOUD_TINT = vec3f(1.06, 0.97, 0.85);
 // Colour of cloud seen from inside or as a soft edge.
 fn mist_color(radial: vec3f) -> vec3f {
     let mu = dot(radial, g.sun.xyz);
@@ -195,3 +196,42 @@ fn finish_color(c: vec3f) -> vec3f {
 }
 // Other bodies sit so far from the sun that the direction is the same across one body.
 fn sun_at(center: vec3f) -> vec3f { return normalize(g.sun_pos.xyz - center); }
+
+// ---- Shape of the cloud sea ----
+const TILE_A = 11300.0;
+const TILE_B = 4100.0;
+struct Billow { height: f32, slope: vec3f }
+fn billow_at(p: vec3f, w: vec3f, tile: f32, lod: f32) -> Billow {
+    let q = p / tile;
+    // Most places need one of the three projections only.
+    var x = vec4f(0.0); var y = x; var z = x;
+    if (w.x > 0.0) { x = textureSampleLevel(t_billow, rep, q.yz, 0, lod); }
+    if (w.y > 0.0) { y = textureSampleLevel(t_billow, rep, q.zx, 0, lod); }
+    if (w.z > 0.0) { z = textureSampleLevel(t_billow, rep, q.xy, 0, lod); }
+    let gx = (x.yz - 0.5) * 24.0; let gy = (y.yz - 0.5) * 24.0; let gz = (z.yz - 0.5) * 24.0;
+    return Billow((x.x * w.x + y.x * w.y + z.x * w.z) / 0.8,
+        (vec3f(0.0, gx) * w.x + vec3f(gy.y, 0.0, gy.x) * w.y + vec3f(gz, 0.0) * w.z) / tile);
+}
+fn sides(n: vec3f) -> vec3f { let m = n * n * n * n; let w = max(m * m - 0.02 * max(m.x, max(m.y, m.z)) * max(m.x, max(m.y, m.z)), vec3f(0.0)); return w / (w.x + w.y + w.z); }
+
+// Height of the heaps, 0..1, for a mesh with points `step_m` metres apart.
+fn billow_height(P: vec3f, w: vec3f, step_m: f32) -> f32 {
+    return billow_at(P, w, TILE_A, max(log2(step_m / TILE_A * 512.0), 1.0)).height * 0.62 + billow_at(P, w, TILE_B, max(log2(step_m / TILE_B * 512.0), 1.0)).height * 0.38;
+}
+// Cloud piles up around groups of rocks: height 0..1 and how it falls off outwards.
+fn piles(rel: vec3f) -> vec4f {
+    var out = vec4f(0.0);
+    for (var i = 0u; i < 8u; i++) {
+        let p = g.piles[i];
+        if (p.w <= 0.0) { break; }
+        let d = rel - p.xyz;
+        let flat = d - g.up.xyz * dot(d, g.up.xyz);
+        // A wall around the group, a little lower in its middle.
+        let x = dot(flat, flat) / (p.w * p.w);
+        let k = exp(-x * x);
+        if (k > out.w) { out = vec4f(flat * (-4.0 * x * k / (p.w * p.w)), k); }
+    }
+    return out;
+}
+// Height of the cloud surface against its mean level, from billows and piles, each 0..1.
+fn sea_shape(h: f32, pile: f32) -> f32 { return (h - 0.5) * g.sea.y * 2.6 + pile * (180.0 + 620.0 * h); }

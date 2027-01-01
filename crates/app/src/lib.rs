@@ -75,7 +75,7 @@ fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
     let Some(sea) = b.sea else { return false };
     let (r, size) = (b.radius(), d.frame.half * b.radius() * 2.0);
     let above = cam.length() - r - sea;
-    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 700.0 {
+    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 950.0 {
         return false;
     }
     (0..9).all(|k| {

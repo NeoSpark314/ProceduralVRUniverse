@@ -662,6 +662,7 @@ impl Renderer {
                 g.sun_x = x.as_vec3().extend(0.0).to_array();
                 g.sun_y = sun_b.cross(x).as_vec3().extend(0.0).to_array();
                 g.shade = self.landmarks.shade;
+                g.piles = self.landmarks.piles(frame.head - b.position, b.radius() + sea);
             }
             let p = &b.palette;
             g.pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
@@ -880,9 +881,9 @@ fn map(buf: &wgpu::Buffer, state: &Arc<Mutex<MapState>>) {
     });
 }
 
-/// A disc of 112 spokes and 64 rings, nearest ring first.
+/// A disc of 160 spokes and 88 rings, nearest ring first.
 fn sea_indices() -> Vec<u16> {
-    let (spokes, rings) = (112u16, 64u16);
+    let (spokes, rings) = (160u16, 88u16);
     let side = spokes + 1;
     (0..rings)
         .flat_map(|j| (0..spokes).flat_map(move |i| {
