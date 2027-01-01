@@ -3,6 +3,7 @@ struct Shape {
     radius: f32, land_bias: f32, mountain_height: f32, hill_height: f32,
     mesa_step: f32, mesa_amount: f32, canyon_depth: f32, warp: f32,
     kind: u32, scale: f32, peak_height: f32, peak_density: f32,
+    butte_height: f32, pad0: f32, pad1: f32, pad2: f32,
 }
 const OCTAVES: u32 = 24u;
 struct Sample { height: f32, temperature: f32, moisture: f32, mesa: f32 }
@@ -56,7 +57,9 @@ fn terrain(s: Shape, first: u32, o: vec3f, up: vec3f, detail: u32) -> Sample {
     for (var k = 0u; k < 4u; k++) { cont += a * oct_sample(first + k, p).x; a *= 0.5; }
     let land = smoothstep(-0.01, 0.07, cont);
     let mountain = smoothstep(-0.12, 0.30, oct_sample(first + 4u, p).x + cont * 0.35);
-    let mesa = smoothstep(0.06, 0.20, oct_sample(first + 5u, p).x) * s.mesa_amount * (1.0 - 0.8 * mountain);
+    let mesa = smoothstep(-0.08, 0.08, oct_sample(first + 5u, p).x) * s.mesa_amount * (1.0 - 0.8 * mountain);
+    let table = oct_sample(first + 9u, p).x + 0.45 * oct_sample(first + 10u, p).x + 0.16 * oct_sample(first + 11u, p).x + 0.06 * oct_sample(first + 12u, p).x;
+    let buttes = (smoothstep(0.13, 0.18, table) * 0.55 + smoothstep(0.27, 0.31, table) * 0.45) * mesa * smoothstep(0.0, 0.10, cont);
 
     var amp = 0.5; var ridge = 0.0; var hill = 0.0; var weight = 1.0;
     var d = vec3f(0.0);
@@ -72,9 +75,10 @@ fn terrain(s: Shape, first: u32, o: vec3f, up: vec3f, detail: u32) -> Sample {
         amp *= 0.5;
     }
     let base = select(cont * 4200.0, cont * 1500.0, cont > 0.0);
-    let peak = lone_peaks(octaves[first + OCTAVES - 1u], s.peak_density, p, up, hill * 0.20 + (0.3 - ridge) * 0.06) * land;
+    let peak = lone_peaks(octaves[first + OCTAVES - 1u], s.peak_density, p, up, hill * 0.30 + (0.3 - ridge) * 0.16) * land;
     var h = base + land * (mountain * ridge * s.mountain_height + hill * s.hill_height + 12.0) + peak * s.peak_height * (0.62 + 0.95 * ridge);
 
+    h += buttes * s.butte_height * land;
     let f = h / s.mesa_step;
     let g = f + 0.10 * wave(f * 0.37) + 0.05 * wave(f * 0.83 + 0.3);
     let slope = 1.0 + 0.037 * wave_slope(f * 0.37) + 0.0415 * wave_slope(f * 0.83 + 0.3);

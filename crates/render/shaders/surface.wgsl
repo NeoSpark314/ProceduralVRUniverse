@@ -11,7 +11,7 @@ fn layer_tone(i: f32) -> f32 {
 }
 // Layers of rock with uneven thickness: each has its own tone.
 fn rock_color(pal: array<vec4f, 8>, bands: f32, h: f32) -> vec3f {
-    let f = h / 95.0;
+    let f = h / 170.0;
     // Triangle waves stretch some layers and squeeze others.
     let g1 = f + 0.9 * abs(fract(f * 0.23) - 0.5) + 0.5 * abs(fract(f * 0.61 + 0.2) - 0.5);
     let i = floor(g1);

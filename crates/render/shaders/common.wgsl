@@ -123,7 +123,7 @@ fn cloud_shadow(radial: vec3f, alt: f32) -> f32 {
     let mu = dot(radial, g.sun.xyz);
     let lift = max(g.mie.w - alt, 0.0) / max(mu, 0.12);
     let d = normalize(radial * (g.planet.w + alt) + g.sun.xyz * lift);
-    return 1.0 - 0.66 * cloud_density(cloud_cover(d)) * step(alt, g.mie.w);
+    return 1.0 - 0.78 * cloud_density(cloud_cover(d) + 0.05) * step(alt, g.mie.w);
 }
 
 fn ring_band(x: f32, lod: f32) -> vec2f {

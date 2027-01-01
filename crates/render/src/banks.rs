@@ -46,18 +46,18 @@ impl Banks {
             let n = (4.0 * std::f64::consts::PI * (b.radius() / 26_000.0).powi(2)) as u32;
             for i in 0..n {
                 let mid = fibonacci(i, n);
-                let present = r.f() < b.atmosphere.clouds as f64 * 1.3;
+                let present = r.f() < b.atmosphere.clouds as f64 * 1.6;
                 let east = mid.any_orthonormal_vector();
                 let (a, lean) = (r.f() * std::f64::consts::TAU, r.range(0.5, 1.0));
                 let row = east * a.cos() + mid.cross(east) * a.sin();
                 let across = mid.cross(row);
                 for k in 0..5 {
-                    let along = (k as f64 - 2.0) * 6_500.0 + r.range(-2_000.0, 2_000.0);
+                    let along = (k as f64 - 2.0) * 7_500.0 + r.range(-2_000.0, 2_000.0);
                     let at = row * along + across * r.range(-4_500.0, 4_500.0);
                     let size = r.range(0.55, 1.0) * lean;
                     let site = Site {
                         dir: (mid * b.radius() + at).normalize(),
-                        half_width: (9_500.0 * size) as f32,
+                        half_width: (11_500.0 * size) as f32,
                         height: (10_500.0 * size * r.range(0.6, 1.0)) as f32,
                         layer: (r.u64() % 6) as u32,
                         flip: if r.f() < 0.5 { -1.0 } else { 1.0 },

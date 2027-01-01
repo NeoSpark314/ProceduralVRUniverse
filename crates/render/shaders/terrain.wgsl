@@ -112,7 +112,8 @@ fn fs(i: V) -> @location(0) vec4f {
         let r1 = textureSampleGrad(t_tile, rep, i.tile.zw + vec2f(t * 0.011, t * 0.007), gx, gy).xy;
         let r2 = textureSampleGrad(t_tile, rep, i.tile.zw * 0.37 - vec2f(t * 0.005, t * 0.009), gx * 0.37, gy * 0.37).zw;
         let calm = 1.0 / (1.0 + dist * 0.00015);
-        let q = (r1 + r2 - 1.0) * (0.05 + 0.14 * calm);
+        // The wave pattern repeats, so it goes before the repeats get small enough to form a grid.
+        let q = (r1 + r2 - 1.0) * 0.19 * (1.0 - smoothstep(150.0, 1600.0, dist));
         let side = normalize(cross(up, vec3f(0.31, 0.77, 0.56)));
         let W = normalize(up + side * q.x + cross(up, side) * q.y);
         let depth = -i.height;
@@ -127,7 +128,7 @@ fn fs(i: V) -> @location(0) vec4f {
         c = mix(c, sky(lift).rgb, fres) + i.light * glint * SUN_POWER * 0.9 * (0.2 + fres);
         // Foam lines that roll in along the shore.
         let wave = sin(depth * 0.55 - t * 0.9 + noise.y * 9.0) * 0.5 + 0.5;
-        let foam = smoothstep(9.0, 0.5, depth) * smoothstep(0.55, 0.85, wave * 0.6 + small.z * 0.6) + smoothstep(1.6, 0.2, depth) * 0.8;
+        let foam = smoothstep(9.0, 0.5, depth) * smoothstep(0.55, 0.85, wave * 0.6 + mix(small.z, 0.5, smoothstep(150.0, 1600.0, dist)) * 0.6) + smoothstep(1.6, 0.2, depth) * 0.8;
         c = mix(c, vec3f(0.85) * (i.light * SUN_POWER * 0.28 * max(dot(up, sun), 0.0) + amb), clamp(foam, 0.0, 1.0) * 0.8 * (1.0 - 0.85 * plain));
     }
     var haze = i.haze;

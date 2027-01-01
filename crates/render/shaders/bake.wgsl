@@ -79,7 +79,7 @@ fn rnd1(x: f32) -> f32 { return f32(hash3(vec3i(i32(x), 7, 13)) & 0xffffu) / 655
 // with puffy surfaces. Stored: normal (right, up), share of light from the sky, opacity.
 fn heap(p: vec2f, card: f32) -> vec2f {
     // Front surface and how deep the point sits inside the outline.
-    var z = -1.0; var inside = -1.0;
+    var sum = 0.0; var total = 1e-6; var inside = -1.0;
     for (var i = 0.0; i < 30.0; i += 1.0) {
         let a = rnd1(card * 101.0 + i * 3.0); let b2 = rnd1(card * 101.0 + i * 3.0 + 1.0); let c = rnd1(card * 101.0 + i * 3.0 + 2.0);
         var at: vec2f; var r: f32;
@@ -100,9 +100,12 @@ fn heap(p: vec2f, card: f32) -> vec2f {
         let d = (p - at) / r;
         let q = 1.0 - dot(d, d);
         inside = max(inside, q * r);
-        if (q > 0.0) { z = max(z, sqrt(q) * r + (c - 0.5) * 0.10); }
+        // Blend the balls into one mass instead of a pile.
+        let w = exp(q * 2.6);
+        total += w;
+        sum += w * (sqrt(max(q, 0.0)) * r + (c - 0.5) * 0.05);
     }
-    return vec2f(z, inside);
+    return vec2f(sum / total * 1.5, inside);
 }
 fn puffs(p: vec2f, card: f32) -> f32 {
     var s = 0.0; var a = 0.5; var q = vec3f(p * 9.0, card * 7.7 + 0.5);
@@ -118,16 +121,16 @@ fn cards(@builtin(global_invocation_id) id: vec3u) {
     let warp = vec2f(n3(vec3f(p0 * 7.0, card + 0.3)), n3(vec3f(p0 * 7.0, card + 20.3))) * 0.05;
     let p = p0 + warp;
     let e = 0.006;
-    let k = 0.022;
+    let k = 0.014;
     let h0 = heap(p, card);
     let f0 = puffs(p, card);
     let hx = heap(p + vec2f(e, 0.0), card).x + k * puffs(p + vec2f(e, 0.0), card);
     let hy = heap(p + vec2f(0.0, e), card).x + k * puffs(p + vec2f(0.0, e), card);
     let z = h0.x + k * f0;
     let n = normalize(vec3f(clamp(z - hx, -0.03, 0.03), clamp(z - hy, -0.03, 0.03), e));
-    let solid = smoothstep(-0.004, 0.018, h0.y + 0.030 * (f0 - 0.35));
+    let solid = smoothstep(-0.014, 0.022, h0.y + 0.045 * (f0 - 0.30));
     // A flat, soft base.
     let alpha = solid * smoothstep(0.03, 0.15, p0.y + 0.05 * f0) * smoothstep(0.0, 0.03, min(uv.x, 1.0 - uv.x));
-    let sky_light = clamp(0.30 + 0.75 * p0.y + 0.35 * (f0 - 0.3), 0.0, 1.0);
+    let sky_light = clamp(0.95 * smoothstep(0.05, 0.50, p0.y) + 0.10 + 0.12 * (f0 - 0.3), 0.0, 1.0);
     textureStore(out_tex, id.xy, id.z, vec4f(n.xy * 0.5 + 0.5, sky_light, alpha));
 }

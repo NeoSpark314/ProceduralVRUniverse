@@ -245,7 +245,7 @@ fn card_fs(i: CardV) -> @location(0) vec4f {
     // Light wraps around the billows; thin edges shine when the sun is behind them.
     let wrap = clamp(dot(N, sun) * 0.62 + 0.38, 0.0, 1.0);
     let silver = pow(max(dot(dir, sun), 0.0), 8.0) * (1.0 - t.a) * 0.5;
-    var col = i.light * (wrap * 0.34 * mix(0.55, 1.0, t.z) + silver) + i.shade * (0.45 + 0.75 * t.z);
+    var col = i.light * (wrap * 0.34 * mix(0.30, 1.0, t.z) + silver) + i.shade * (0.55 + 0.6 * t.z);
     let haze = air(dir, dist);
     col = col * haze.a + haze.rgb;
     let a = t.a * c.fade;

@@ -31,6 +31,9 @@ pub struct Shape {
     pub peak_height: f32,
     /// Share of possible places that carry a lone peak, 0..1.
     pub peak_density: f32,
+    /// Height of free-standing table mountains.
+    pub butte_height: f32,
+    pub _pad: [f32; 3],
 }
 
 /// Wavelength in metres of every octave, on a planet with `scale` 1.
@@ -134,7 +137,10 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sam
     }
     let land = smooth(-0.01, 0.07, cont);
     let mountain = smooth(-0.12, 0.30, oct[4].sample(p).x + cont * 0.35);
-    let mesa = smooth(0.06, 0.20, oct[5].sample(p).x) * s.mesa_amount * (1.0 - 0.8 * mountain);
+    let mesa = smooth(-0.08, 0.08, oct[5].sample(p).x) * s.mesa_amount * (1.0 - 0.8 * mountain);
+    // Table mountains stand in groups where the ground is right for them.
+    let table = oct[9].sample(p).x + 0.45 * oct[10].sample(p).x + 0.16 * oct[11].sample(p).x + 0.06 * oct[12].sample(p).x;
+    let buttes = (smooth(0.13, 0.18, table) * 0.55 + smooth(0.27, 0.31, table) * 0.45) * mesa * smooth(0.0, 0.10, cont);
 
     let (mut amp, mut ridge, mut hill, mut weight) = (0.5f32, 0.0f32, 0.0f32, 1.0f32);
     let mut d = Vec3::ZERO;
@@ -152,10 +158,11 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sam
     }
 
     let base = if cont > 0.0 { cont * 1500.0 } else { cont * 4200.0 };
-    let peak = lone_peaks(&oct[PEAKS], s.peak_density, p, up, hill * 0.20 + (0.3 - ridge) * 0.06) * land;
+    let peak = lone_peaks(&oct[PEAKS], s.peak_density, p, up, hill * 0.30 + (0.3 - ridge) * 0.16) * land;
     let mut h = base + land * (mountain * ridge * s.mountain_height + hill * s.hill_height + 12.0) + peak * s.peak_height * (0.62 + 0.95 * ridge);
 
     // Terraces of uneven thickness: a wavy height scale, cut into equal steps.
+    h += buttes * s.butte_height * land;
     let f = h / s.mesa_step;
     let g = f + 0.10 * wave(f * 0.37) + 0.05 * wave(f * 0.83 + 0.3);
     let slope = 1.0 + 0.037 * wave_slope(f * 0.37) + 0.0415 * wave_slope(f * 0.83 + 0.3);
