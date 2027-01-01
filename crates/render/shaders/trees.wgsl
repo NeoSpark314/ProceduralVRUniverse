@@ -13,7 +13,7 @@ fn tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let sx = normalize(cross(up, vec3f(0.31, 0.77, 0.56)));
     let sy = cross(up, sx);
     let ang = (f32(side) + f32(corner) * select(1.0, 0.25, top)) / 5.0 * 6.2832 + t.turn;
-    let out = sx * cos(ang) + sy * sin(ang);
+    var out = sx * cos(ang) + sy * sin(ang);
     let tall = abs(t.tall);
     var height = select(select(0.06, 0.42, upper), select(0.66, 1.0, upper), top);
     var width = select(select(0.25, 0.17, upper), 0.0, top);
@@ -25,8 +25,23 @@ fn tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
         width = select(select(0.20, 0.46, upper), 0.0, top);
         N = select(normalize(out - up * 0.5), normalize(up - out * 0.2), upper);
     }
+    var at = t.foot;
+    var size = tall;
+    if (unpack2x16float(t.light.y).y > 0.5) {
+        // A grove: three plain cones of different size side by side, from the same number of corners.
+        let tree = min(vi / 9u, 2u);
+        let a = (f32((vi % 9u) / 3u) + f32(corner)) / 3.0 * 6.2832 + t.turn * f32(tree + 1u);
+        let b = t.turn + f32(tree) * 2.3;
+        let round = sx * cos(a) + sy * sin(a);
+        at += (sx * cos(b) + sy * sin(b)) * tall * (0.35 + 0.22 * f32(tree));
+        size = tall * (1.0 - 0.2 * f32(tree)) * f32(vi < 27u);
+        height = select(-0.1, 1.0, top);
+        width = select(0.30, 0.0, top);
+        out = round;
+        N = normalize(round + up * 0.45);
+    }
     var o: TreeV;
-    o.pos = view.view_proj * vec4f(t.foot + (up * height + out * width) * tall, 1.0);
+    o.pos = view.view_proj * vec4f(at + (up * height + out * width) * size, 1.0);
     o.normal = N;
     let tint = select(vec3f(select(1.1, 2.9, top)), select(mix(vec3f(1.5), vec3f(0.25, 1.5, 1.2), f32(top)), vec3f(select(2.1, 1.5, top)), upper), parasol);
     o.color = unpack4x8unorm(t.color).rgb * tint;
@@ -62,7 +77,7 @@ fn shade_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     let along = normalize(away - N * dot(away, N));
     let side = cross(N, along);
     let len = tall * min(0.9 / max(mu / sqrt(max(1.0 - mu * mu, 0.01)), 0.1), 2.6);
-    let wide = tall * select(0.24, 0.44, t.tall < 0.0);
+    let wide = tall * select(select(0.24, 0.44, t.tall < 0.0), 0.75, unpack2x16float(t.light.y).y > 0.5);
     let c = vec2f(f32((vi >= 1u && vi <= 2u) || vi == 4u), f32(vi == 2u || vi >= 4u));
     let p = t.foot + along * mix(-wide * 0.6, len, c.x) + side * wide * (c.y * 2.0 - 1.0);
     let dist = length(t.foot);

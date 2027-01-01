@@ -61,7 +61,8 @@ When two goals conflict, the lower number wins.
   fades in by distance with `smoothstep`, never by switching, so there is no height where the picture changes.
 - **Shadows of the rocks are cached.** The sun does not move, so two shadow maps are redrawn only after the head has moved
   far across them.
-- **Distance is painted.** Single trees end at 2.2 km, where the same woodland rule tints the ground instead. Cloud banks are
+- **Distance is painted.** Single trees thin out between 1.1 and 1.75 km while groves of three plain cones, on cells four times as
+  wide, rise in their place and reach 6 km. Beyond that the same woodland rule tints the ground. Cloud banks are
   pre-shaped cards (`render/src/banks.rs`) that fade out before they come close enough to look flat.
 
 ## Known limits

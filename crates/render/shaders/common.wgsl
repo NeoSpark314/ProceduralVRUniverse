@@ -113,7 +113,9 @@ fn veil(rel: vec3f, height: f32) -> vec4f {
         let hi = max(height, g.up.w) + 15.0; let lo = min(height, g.up.w) - 15.0;
         let inside = max(min(hi, g.sea.x) - max(lo, g.sea.x - 700.0), 0.0) / (hi - lo);
         let radial = normalize(rel - g.planet.xyz);
-        let m = exp(-inside * dist / 380.0 * smoothstep(0.465, 0.56, sea_cover(radial)));
+        // Seen from far above, closed cloud lets nothing through.
+        let thin = mix(380.0, 105.0, smoothstep(3000.0, 14000.0, dist) * smoothstep(200.0, 2000.0, g.up.w - g.sea.x));
+        let m = exp(-inside * dist / thin * smoothstep(0.465, 0.56, sea_cover(radial)));
         a = vec4f(a.rgb + mist_color(radial) * (1.0 - m) * a.a, a.a * m);
     }
     return a;

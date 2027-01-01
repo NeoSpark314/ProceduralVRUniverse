@@ -172,15 +172,16 @@ impl Engine {
                 let cam = head - body.position;
                 s.draws.retain(|d| !hidden_by_sea(body, cam, d));
                 s.scatter.retain(|d| !hidden_by_sea(body, cam, d));
+                s.groves.retain(|d| !hidden_by_sea(body, cam, d));
             }
         }
         let t1 = Instant::now();
 
-        let (draws, scatter, requests, stats) = match &self.streamer {
-            Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.requests[..], s.stats),
-            None => (&[][..], &[][..], &[][..], Default::default()),
+        let (draws, scatter, groves, requests, stats) = match &self.streamer {
+            Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.groves[..], &s.requests[..], s.stats),
+            None => (&[][..], &[][..], &[][..], &[][..], Default::default()),
         };
-        let frame = Frame { head, time: self.time, system: &self.system, active, draws, scatter, requests, style: &self.style };
+        let frame = Frame { head, time: self.time, system: &self.system, active, draws, scatter, groves, requests, style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
         let t2 = Instant::now();

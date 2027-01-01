@@ -46,8 +46,15 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let off = dir_offset(p.c0, p.half, p.u, p.au, p.v, p.av, q / 32.0);
     let foot = p.center + off * g.planet.w + (dir0 + off) * h;
     let dist = length(foot);
-    let tallest = 60.0 * g.style_b.y;
-    if (dist > p.morph_end || !visible(foot, tallest)) { return; }
+    // Cells further out carry groves: one entry stands for the trees of a wider place.
+    let start = p.tile_small.w;
+    let grove_of = start > 0.0;
+    let tallest = select(60.0, 110.0, grove_of) * g.style_b.y;
+    // Each has its own range, so the forest thins out instead of ending on a line.
+    let own = fract(r1.x * 31.0 + r2.y * 17.0);
+    let end = p.morph_end * mix(0.62, 1.0, own);
+    let begin = start * mix(0.50, 0.86, own);
+    if (dist > end || dist < begin || !visible(foot, tallest)) { return; }
     let m = unpack4x8unorm(a.material);
     let up = normalize(dir0 + off);
     let slope = dot(oct_decode(a.normal), up);
@@ -56,11 +63,13 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
 
     var t: Tree;
     t.foot = foot;
-    // Trees rise out of the ground near the edge of their range instead of popping in.
-    t.tall = mix(16.0, 42.0, r2.y * r2.y) * (1.0 - smoothstep(p.morph_end * 0.72, p.morph_end, dist)) * g.style_b.y;
+    // They rise out of the ground near the edge of their range instead of popping in.
+    t.tall = mix(16.0, 42.0, r2.y * r2.y) * (1.0 - smoothstep(end * 0.84, end, dist)) * g.style_b.y;
+    // Groves rise over the same stretch where single trees shrink.
+    if (grove_of) { t.tall *= 1.35 * smoothstep(begin, begin * 1.2, dist); }
     t.turn = r1.x * 6.28;
     // Coral parasols among the dark conifers, more where it is dry.
-    let warm = step(0.970 - 0.10 * (1.0 - smoothstep(0.35, 0.55, m.y)), r1.y);
+    let warm = step(select(0.970, 0.90, grove_of) - 0.10 * (1.0 - smoothstep(0.35, 0.55, m.y)), r1.y);
     let leaf = mix(leaf_color(g.pal), vec3f(0.80, 0.27, 0.19), warm);
     if (warm > 0.5) { t.tall *= -1.35; }
     t.ground = a.normal;
@@ -72,7 +81,7 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let haze = veil(foot, h);
     let light = sun_light(h, mu) * cloud_shadow(up, h) * landmark_shadow(foot);
     t.haze = vec2u(pack2x16float(haze.xy), pack2x16float(haze.zw));
-    t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, 0.0)));
+    t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, select(0.0, 1.0, grove_of && warm < 0.5))));
     let n = atomicAdd(&args.instances, 1u);
     atomicAdd(&args.shades, 1u);
     if (n < arrayLength(&grown)) { grown[n] = t; }
