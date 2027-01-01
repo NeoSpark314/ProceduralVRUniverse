@@ -360,7 +360,10 @@ impl Streamer {
         let split = may_split && dist < child_range;
         // Beyond the horizon nothing can come into view by turning the head.
         let below = closest.dot(ctx.cam_dir).clamp(-1.0, 1.0).acos() > ctx.horizon + 0.35;
-        let soon = may_split && !below && (split || self.distance(n, ctx.ahead).0 < child_range * 1.08);
+        // Trees want ground of their own level even where the terrain is drawn coarser. Otherwise they would come and
+        // go with its level of detail.
+        let planted = self.rings.iter().any(|(cell, range)| level < *cell && level + MAX_COARSER >= *cell && dist < range * 1.05);
+        let soon = may_split && !below && (split || planted || self.distance(n, ctx.ahead).0 < child_range * 1.08);
 
         if split || soon {
             let kids = self.nodes[i as usize].children;
@@ -408,8 +411,8 @@ impl Streamer {
         }
     }
 
-    /// Trees stand on cells of one size. Where the terrain is coarser than that, each cell borrows its
-    /// part of the coarser patch, so the trees do not depend on the terrain's level of detail.
+    /// Trees stand on cells of one size. Where the terrain is coarser than that, their own patches are loaded but
+    /// not drawn. Until they are there, each cell borrows its part of the coarser one.
     fn scatter_coarse(&mut self, i: u32, id: PatchId, part: [f32; 3], ctx: &Ctx, k: usize) {
         let (cell, range) = self.rings[k];
         let frame = PatchFrame::new(id);
@@ -423,6 +426,12 @@ impl Streamer {
             let half = part[2] * 0.5;
             for q in 0..4 {
                 let c = id.child(q);
+                let own = if part[2] == 1.0 { self.nodes[i as usize].children[q as usize] } else { NONE };
+                if own != NONE && self.nodes[own as usize].state == State::Ready {
+                    self.nodes[own as usize].last_used = self.frame_no;
+                    self.scatter_coarse(own, c, [0.0, 0.0, 1.0], ctx, k);
+                    continue;
+                }
                 self.scatter_coarse(i, c, [part[0] + half * (c.x & 1) as f32, part[1] + half * (c.y & 1) as f32, half], ctx, k);
             }
             return;

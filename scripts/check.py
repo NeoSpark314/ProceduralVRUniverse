@@ -26,21 +26,21 @@ EXE = ".exe" if os.name == "nt" else ""
 LAB = ROOT / "target" / "debug" / f"pvu-lab{EXE}"
 CLEAR = 15  # strength of a pop that ColorVideoVDP sees as well, docs/CONTINUITY.md
 TRIANGLES, DRAWS = 1_200_000, 200  # docs/EXPERIMENTS.md, both eyes together
-VIEWS = "hover dusk pillars cave above orbit forest edge planet rings between moon".split()
+VIEWS = "hover dusk pillars cave river above orbit forest edge planet rings between moon".split()
 
 # Aspect: files, packages to test, views that show it. A file listed nowhere counts as shared and checks everything.
 SHADERS = "crates/render/shaders/"
 ASPECTS = {
     "terrain": (["crates/world/src/terrain.rs", "crates/world/src/noise.rs", "crates/world/src/cube.rs",
                  *(SHADERS + f + ".wgsl" for f in "terrain terrain_fn patch gen_patch noise cube surface bake".split())],
-                ["pvu-world", "pvu-lab"], "forest rings moon edge planet"),
+                ["pvu-world", "pvu-lab"], "forest river rings moon edge planet"),
     "rocks": (["crates/world/src/landmark.rs", "crates/render/src/landmarks.rs", SHADERS + "landmark.wgsl"],
               ["pvu-world", "pvu-app"], "hover dusk pillars cave orbit"),
     "clouds": (["crates/render/src/banks.rs", SHADERS + "sea.wgsl"], ["pvu-lab"], "hover dusk above orbit edge"),
     "sky": ([SHADERS + "atmosphere.wgsl", SHADERS + "space.wgsl"], ["pvu-lab"], "dusk edge planet rings between"),
-    "trees": ([SHADERS + "tree.wgsl", SHADERS + "trees.wgsl", SHADERS + "trees_grow.wgsl"], ["pvu-lab"], "forest rings moon"),
+    "trees": ([SHADERS + "tree.wgsl", SHADERS + "trees.wgsl", SHADERS + "trees_grow.wgsl"], ["pvu-lab"], "forest river rings moon"),
     "streaming": (["crates/stream/*"], ["pvu-stream"], "forest edge planet moon"),
-    "flight": (["crates/app/src/pilot.rs", "crates/app/src/routes.rs"], ["pvu-app"], "hover pillars forest"),
+    "flight": (["crates/app/src/pilot.rs", "crates/app/src/routes.rs"], ["pvu-app"], "hover pillars river forest"),
     "web": (["crates/web/*", "web/*", "scripts/build-web.sh", "scripts/serve.py", "scripts/stamp-web.sh",
              "tests/web-smoke.mjs"], [], ""),
     "shared": (["crates/world/src/system.rs", "crates/world/src/style.rs", "crates/render/src/*", SHADERS + "common.wgsl",

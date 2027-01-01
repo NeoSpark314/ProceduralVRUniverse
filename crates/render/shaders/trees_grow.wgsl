@@ -55,6 +55,9 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let end = p.morph_end * mix(0.62, 1.0, own);
     let begin = start * mix(0.50, 0.86, own);
     if (dist > end || dist < begin || !visible(foot, tallest)) { return; }
+    // Nothing grows in rivers.
+    let water = mix(mix(unpack2x16snorm(a.river), unpack2x16snorm(pool[i + 1u].river), f.x), mix(unpack2x16snorm(pool[i + 33u].river), unpack2x16snorm(pool[i + 34u].river), f.x), f.y) * vec2f(16000.0, 400.0);
+    if (water.y > 4.0 && abs(water.x) < water.y + 12.0) { return; }
     let m = unpack4x8unorm(a.material);
     let up = normalize(dir0 + off);
     let slope = dot(oct_decode(a.normal), up);

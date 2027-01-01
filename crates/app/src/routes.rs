@@ -26,9 +26,11 @@ pub enum Route {
     Orbit,
     /// Inside a cave, looking out at a giant rock.
     Cave,
+    /// Low along a river.
+    River,
 }
 
-pub const ALL: [(&str, Route, f64); 10] = [
+pub const ALL: [(&str, Route, f64); 11] = [
     ("lowland", Route::Lowland, 30.0),
     ("ascent", Route::Ascent, 30.0),
     ("descent", Route::Descent, 30.0),
@@ -39,6 +41,7 @@ pub const ALL: [(&str, Route, f64); 10] = [
     ("above", Route::Above, 12.0),
     ("orbit", Route::Orbit, 12.0),
     ("cave", Route::Cave, 12.0),
+    ("river", Route::River, 30.0),
 ];
 
 pub fn by_name(name: &str) -> Option<(Route, f64)> {
@@ -189,6 +192,60 @@ fn lowland(sys: &System) -> (DVec3, DVec3) {
     (best.1, best.2)
 }
 
+/// Metres between the points of a river's course.
+const COURSE_STEP: f64 = 200.0;
+
+/// The course of a river for a flight along it: directions from the planet centre.
+fn river(sys: &System) -> std::rc::Rc<Vec<DVec3>> {
+    type Found = Option<(u64, std::rc::Rc<Vec<DVec3>>)>;
+    thread_local!(static CACHE: std::cell::RefCell<Found> = const { std::cell::RefCell::new(None) });
+    if let Some(c) = CACHE.with_borrow(|c| c.as_ref().filter(|c| c.0 == sys.seed).map(|c| c.1.clone())) {
+        return c;
+    }
+    let home = &sys.bodies[sys.home];
+    let (r, sun) = (home.radius(), (-home.position).normalize());
+    let at = |d: DVec3| height_at(&home.shape, home.seed, d);
+    // Steps along the line where the distance to the river is zero.
+    let follow = |from: DVec3, count: usize| {
+        let (mut p, mut out) = (from, Vec::with_capacity(count));
+        for _ in 0..count {
+            let (x, y) = p.any_orthonormal_pair();
+            let here = at(p);
+            let e = 40.0 / r;
+            let slope = (x * (at((p + x * e).normalize()).river - here.river) as f64 + y * (at((p + y * e).normalize()).river - here.river) as f64) / 40.0;
+            let (size, to) = (slope.length().max(0.2), slope.normalize_or(x));
+            p = (p - to * (here.river as f64 / size).clamp(-150.0, 150.0) / r).normalize();
+            out.push(p);
+            p = (p + p.cross(to) * (COURSE_STEP / r)).normalize();
+        }
+        out
+    };
+    let n = 12_000;
+    let mut starts: Vec<(f64, DVec3)> = (0..n)
+        .filter_map(|i| {
+            let up = fibonacci(i, n);
+            let c = at(up);
+            let sun_el = up.dot(sun).asin();
+            let fit = (0.3..1.0).contains(&sun_el) && c.river_half > 60.0 && c.river.abs() < 1_500.0 && c.temperature > 0.5 && c.height > 5.0;
+            fit.then(|| (c.river_half as f64 / 200.0 + c.moisture as f64 - 3.0 * sea_cover(home, up) as f64, up))
+        })
+        .collect();
+    starts.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let score = |c: &Vec<DVec3>| {
+        c.iter().skip(5).step_by(6).enumerate().map(|(i, p)| {
+            let (w, next) = (at(*p), c[(i * 6 + 6).min(c.len() - 1)]);
+            let side = (next - *p).cross(*p).normalize_or_zero() * (1_400.0 / r);
+            let walls = (home.ground((*p + side).normalize()) + home.ground((*p - side).normalize())) * 0.5 - home.ground(*p);
+            let rock = sys.rocks.places.iter().map(|l| (l.dir - *p).length() * r).fold(f64::MAX, f64::min);
+            (w.river_half > 40.0) as u32 as f64 + (walls / 350.0).clamp(0.0, 1.0) * 1.5 - 1.5 * sea_cover(home, *p) as f64 - 3.0 * (rock < 5_000.0) as u32 as f64
+        }).sum::<f64>()
+    };
+    let best = starts.iter().take(60).map(|s| follow(s.1, 90)).max_by(|a, b| score(a).total_cmp(&score(b)));
+    let best = std::rc::Rc::new(best.unwrap_or_else(|| follow(lowland(sys).0, 90)));
+    CACHE.set(Some((sys.seed, best.clone())));
+    best
+}
+
 /// Where a new flight begins.
 pub fn start(sys: &System) -> (DVec3, DQuat) {
     Route::Hover.pose(sys, 0.0)
@@ -253,6 +310,29 @@ impl Route {
                 let bank = (t * 0.45).sin() * 0.22;
                 let q = look(fwd - dir * 0.10, dir) * DQuat::from_rotation_z(bank);
                 (home.position + dir * (r + h / sum + 260.0), q)
+            }
+            Route::River => {
+                let course = river(sys);
+                // A moving average rounds the bends, for the way and for the height.
+                let near = |d: f64, wide: f64| {
+                    let (mut p, mut h, mut sum) = (DVec3::ZERO, 0.0, 0.0);
+                    for (i, c) in course.iter().enumerate() {
+                        let w = (1.0 - ((i as f64 * COURSE_STEP - d) / wide).powi(2)).max(0.0).powi(2);
+                        if w > 0.0 {
+                            p += *c * w;
+                            h += home.ground(*c) * w;
+                            sum += w;
+                        }
+                    }
+                    (p.normalize(), h / sum)
+                };
+                let d = 900.0 + t * 420.0;
+                let (dir, h) = near(d, 900.0);
+                let ahead = near(d + 1_500.0, 1_100.0).0;
+                let fwd = (ahead - dir).reject_from(dir).normalize();
+                let turn = fwd.cross((near(d + 2_400.0, 1_100.0).0 - ahead).normalize()).dot(dir);
+                let q = look(fwd - dir * 0.16, dir) * DQuat::from_rotation_z((turn * 0.5).clamp(-0.3, 0.3));
+                (home.position + dir * (r + h + 210.0), q)
             }
             Route::Ascent | Route::Descent => {
                 let t = if self == Route::Descent { 30.0 - t } else { t };

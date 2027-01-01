@@ -6,7 +6,7 @@ struct Shape {
     butte_height: f32, cold: f32, pad1: f32, pad2: f32,
 }
 const OCTAVES: u32 = 24u;
-struct Sample { height: f32, temperature: f32, moisture: f32, mesa: f32 }
+struct Sample { height: f32, temperature: f32, moisture: f32, mesa: f32, river: f32, river_half: f32 }
 
 @group(0) @binding(0) var<storage, read> shapes: array<Shape>;
 @group(0) @binding(1) var<storage, read> octaves: array<OctaveBase>;
@@ -51,14 +51,17 @@ fn lone_peaks(b: OctaveBase, density: f32, p: vec3f, up: vec3f, rough: f32) -> f
 }
 
 fn terrain(s: Shape, first: u32, o: vec3f, up: vec3f, detail: u32) -> Sample {
-    let p = o + oct_sample(first + 7u, o).yzw * s.warp;
+    let w = oct_sample(first + 7u, o);
+    let p = o + w.yzw * s.warp;
     var cont = s.land_bias;
     var a = 1.0;
     for (var k = 0u; k < 4u; k++) { cont += a * oct_sample(first + k, p).x; a *= 0.5; }
     let land = smoothstep(-0.01, 0.07, cont);
     let mountain = smoothstep(-0.12, 0.30, oct_sample(first + 4u, p).x + cont * 0.35);
     let mesa = smoothstep(-0.08, 0.08, oct_sample(first + 5u, p).x) * s.mesa_amount * (1.0 - 0.8 * mountain);
-    let table = oct_sample(first + 9u, p).x + 0.45 * oct_sample(first + 10u, p).x + 0.16 * oct_sample(first + 11u, p).x + 0.06 * oct_sample(first + 12u, p).x;
+    let bend = oct_sample(first + 9u, p).x; let twist = oct_sample(first + 10u, p).x;
+    let curl = oct_sample(first + 11u, p).x; let kink = oct_sample(first + 12u, p).x;
+    let table = bend + 0.45 * twist + 0.16 * curl + 0.06 * kink;
     let buttes = (smoothstep(0.13, 0.18, table) * 0.55 + smoothstep(0.27, 0.31, table) * 0.45) * mesa * smoothstep(0.0, 0.10, cont);
 
     var amp = 0.5; var ridge = 0.0; var hill = 0.0; var weight = 1.0;
@@ -87,11 +90,22 @@ fn terrain(s: Shape, first: u32, o: vec3f, up: vec3f, detail: u32) -> Sample {
     let terraced = max(mesa, smoothstep(0.02, 0.15, peak) * min(0.25 + 0.9 * ridge, 0.8));
     h += step_h * (terraced * land);
 
-    let cut = (1.0 - smoothstep(0.004, 0.045, abs(oct_sample(first + 6u, p).x))) * land * (1.0 - mountain) * (1.0 - smoothstep(0.0, 0.1, peak));
-    h -= cut * clamp(h + 30.0, 0.0, s.canyon_depth);
+    let line = oct_sample(first + 6u, p);
+    let across = line.yzw - up * dot(line.yzw, up);
+    let valley = line.x / (max(length(across), 0.35) * octaves[first + 6u].freq) + bend * 900.0 + twist * 350.0;
+    let room = 90.0 + 700.0 * smoothstep(-0.25, 0.15, w.x);
+    let river = valley + room * (1.9 * curl + 0.9 * kink);
+    let open = (1.0 - mountain) * smoothstep(0.0, 0.02, cont) * (1.0 - smoothstep(0.0, 0.1, peak));
+    let river_half = (210.0 - 150.0 * smoothstep(0.0, 0.35, cont)) * (1.0 + 0.5 * twist) * smoothstep(0.15, 0.55, open);
+    let level = max(cont, 0.0) * 900.0 + 1.5;
+    let bank = max(abs(river) - river_half, 0.0);
+    let wall = max(abs(valley) - room - river_half, 0.0);
+    h -= (1.0 - smoothstep(40.0, 1000.0, wall)) * open * clamp(h - level - 5.0 - bank * 0.04, 0.0, s.canyon_depth);
+    h += (level - h) * (1.0 - smoothstep(0.0, 50.0 + room * 0.25, bank)) * smoothstep(0.0, 25.0, river_half);
 
     let cool = max(h, 0.0) / 9500.0;
     let wob = oct_sample(first + 8u, p);
     return Sample(h, clamp(1.12 - up.y * up.y * s.cold - cool + wob.y * 0.06, 0.0, 1.0),
-        clamp(0.5 + wob.x * 0.9 + 0.15 * (1.0 - land), 0.0, 1.0), terraced);
+        clamp(0.5 + wob.x * 0.9 + 0.15 * (1.0 - land) + 0.22 * (1.0 - smoothstep(0.0, 2200.0, bank)) * smoothstep(0.0, 25.0, river_half), 0.0, 1.0),
+        terraced, river, river_half);
 }

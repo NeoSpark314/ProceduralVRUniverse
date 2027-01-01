@@ -4,11 +4,12 @@ use pvu_app::{pilot::Input, routes, Engine, EyePose};
 use std::{fs, path::Path};
 
 /// Name, route and moment. Together they show every part of the world once, from a cave to a whole planet.
-const VIEWS: [(&str, &str, f64); 12] = [
+const VIEWS: [(&str, &str, f64); 13] = [
     ("hover", "hover", 0.0),
     ("dusk", "dusk", 0.0),
     ("pillars", "pillars", 12.0),
     ("cave", "cave", 6.0),
+    ("river", "river", 9.0),
     ("above", "above", 0.0),
     ("orbit", "orbit", 0.0),
     ("forest", "lowland", 0.0),

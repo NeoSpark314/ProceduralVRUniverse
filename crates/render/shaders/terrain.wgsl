@@ -7,7 +7,7 @@ struct V {
     @location(4) tile: vec4f,
     @location(5) haze: vec4f,
     @location(6) light: vec3f,
-    @location(7) @interpolate(flat) level: f32,
+    @location(7) river: vec3f,   // distance to its middle, half its width, level of detail for the debug view
 }
 // One layer of rock: how its face leans up (ledge) or down (undercut), and its dark joint.
 fn layer_edge(x: f32) -> vec2f {
@@ -63,7 +63,7 @@ fn vs(@builtin(vertex_index) vi: u32, @location(0) ii: u32) -> V {
     if (g.time.w < 0.5) { o.haze = veil(rel, max(h, 0.0)); }
     let alt = max(h, 0.0);
     o.light = sun_light(alt, dot(radial, g.sun.xyz)) * cloud_shadow(radial, alt);
-    o.level = p.level;
+    o.river = vec3f(mix(unpack2x16snorm(own.river), unpack2x16snorm(far.river), m) * vec2f(16000.0, 400.0), p.level);
     return o;
 }
 
@@ -76,6 +76,7 @@ fn fs(i: V) -> @location(0) vec4f {
     let small = textureSample(t_tile, rep, i.tile.zw);
     // Browsers only allow derivatives outside branches.
     let gx = dpdx(i.tile.zw); let gy = dpdy(i.tile.zw);
+    let river_px = max(fwidth(i.river.x), 0.01);
     // Mist or cloud hides this place completely: nothing below needs a look.
     if (g.style_b.w > 0.5 && i.haze.a < 0.004) { return vec4f(finish_color(i.haze.rgb), 1.0); }
     // Far away the repeating pattern would show as a grid, so it fades to its average.
@@ -94,10 +95,21 @@ fn fs(i: V) -> @location(0) vec4f {
     let amb = skylight(mu);
     let sunlight = i.light * landmark_shadow(i.rel) * sea_shadow(up, max(i.height, 0.0), dist);
 
-    var c: vec3f;
-    if (i.height > 0.0) {
+    // Rivers are painted per pixel, so they stay sharp and whole where the mesh is far coarser than they are.
+    // Far away they are a little wider than real, and never thinner than a pixel: then they fade instead.
+    let wide = i.river.y * (1.0 + 1.2 * smoothstep(8000.0, 60000.0, dist));
+    let seen = max(wide, 0.8 * river_px);
+    var wet = (1.0 - smoothstep(seen - 0.6 * river_px, seen + 0.6 * river_px, abs(i.river.x))) * min(wide / (0.8 * river_px), 1.0) * step(4.0, wide);
+    if (i.height <= 0.0) { wet = 1.0; }
+    var c = vec3f(0.0);
+    if (wet < 0.999) {
         let slope = dot(N, up);
-        let albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise, mix(big.y, 0.5, plain),
+        // From high up one vertex stands for a whole valley side: bare rock or river sand there would draw a zigzag.
+        let high = smoothstep(10000.0, 32000.0, dist);
+        let valley = smoothstep(0.0, 25.0, i.river.y) * (1.0 - smoothstep(3000.0, 9000.0, abs(i.river.x)));
+        let seen_slope = mix(slope, 1.0, high * max(1.0 - smoothstep(500.0, 1200.0, i.height), valley));
+        let seen_height = i.height + 40.0 * high * valley;
+        let albedo = ground_color(g.pal, g.style_b.x, seen_height, seen_slope, i.material.x, i.material.y, i.material.z, noise, mix(big.y, 0.5, plain),
             mix(0.25, 0.85, smoothstep(g.style_b.z * 0.25, g.style_b.z * 0.95, dist)));
         let ao = 0.35 + 0.65 * i.material.w;
         // Relief flattens with distance as the ground gets coarser; leaning its slopes more keeps it.
@@ -117,7 +129,9 @@ fn fs(i: V) -> @location(0) vec4f {
         // Warm light bounced from sunlit ground fills the shadows.
         let bounce = i.light * 0.10 * max(0.6 - 0.4 * dot(N, sun), 0.0) * max(dot(up, sun), 0.0);
         c = albedo * (sunlight * SUN_POWER * diff * 0.30 * mix(ao, 1.0, 0.5) + (amb * (0.55 + 0.45 * slope) + bounce * SUN_POWER * 0.3) * ao * (1.0 - joint * 0.6));
-    } else {
+    }
+    if (wet > 0.001) {
+        let land = c;
         let t = g.time.x;
         let r1 = textureSampleGrad(t_tile, rep, i.tile.zw + vec2f(t * 0.011, t * 0.007), gx, gy).xy;
         let r2 = textureSampleGrad(t_tile, rep, i.tile.zw * 0.37 - vec2f(t * 0.005, t * 0.009), gx * 0.37, gy * 0.37).zw;
@@ -126,7 +140,8 @@ fn fs(i: V) -> @location(0) vec4f {
         let q = (r1 + r2 - 1.0) * 0.19 * (1.0 - smoothstep(150.0, 1600.0, dist));
         let side = normalize(cross(up, vec3f(0.31, 0.77, 0.56)));
         let W = normalize(up + side * q.x + cross(up, side) * q.y);
-        let depth = -i.height;
+        let across = min(abs(i.river.x) / max(wide, 1.0), 1.0);
+        let depth = select(0.5 + 26.0 * (1.0 - across * across), -i.height, i.height <= 0.0);
         let body = water_color(g.pal, depth + (noise.x - 0.5) * 12.0);
         let refl = reflect(dir, W);
         let fres = 0.03 + 0.97 * pow(clamp(1.0 + dot(dir, W), 0.0, 1.0), 5.0);
@@ -142,12 +157,13 @@ fn fs(i: V) -> @location(0) vec4f {
         let wave = sin(depth * 0.55 - t * 0.9 + noise.y * 9.0) * 0.5 + 0.5;
         let foam = smoothstep(9.0, 0.5, depth) * smoothstep(0.55, 0.85, wave * 0.6 + mix(small.z, 0.5, smoothstep(150.0, 1600.0, dist)) * 0.6) + smoothstep(1.6, 0.2, depth) * 0.8;
         c = mix(c, vec3f(0.85) * (i.light * SUN_POWER * 0.28 * max(dot(up, sun), 0.0) + amb), clamp(foam, 0.0, 1.0) * 0.8 * (1.0 - 0.85 * plain));
+        c = mix(land, c, wet);
     }
     var haze = i.haze;
     if (g.time.w > 0.5) { haze = veil(i.rel, max(i.height, 0.0)); }
     c = c * haze.a + haze.rgb;
     if (g.opts.z > 0.5) {
-        let k = i.level * 2.4;
+        let k = i.river.z * 2.4;
         c = mix(c, vec3f(0.5 + 0.5 * cos(k), 0.5 + 0.5 * cos(k + 2.1), 0.5 + 0.5 * cos(k + 4.2)), 0.55);
     }
     return vec4f(finish_color(c), 1.0);

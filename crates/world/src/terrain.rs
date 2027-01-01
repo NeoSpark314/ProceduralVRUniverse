@@ -70,6 +70,10 @@ pub struct Sample {
     pub temperature: f32,
     pub moisture: f32,
     pub mesa: f32,
+    /// Signed distance across the nearest river to its middle, metres.
+    pub river: f32,
+    /// Half its width, metres; 0 where it is dry.
+    pub river_half: f32,
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
@@ -128,8 +132,8 @@ fn lone_peaks(b: &OctaveBase, density: f32, p: Vec3, up: Vec3, rough: f32) -> f3
 
 /// `o`: offset from the patch centre on the sphere, metres. `up`: direction from the planet centre.
 pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sample {
-    let w = oct[7].sample(o).truncate_w();
-    let p = o + w * s.warp;
+    let w = oct[7].sample(o);
+    let p = o + w.truncate_w() * s.warp;
 
     let mut cont = s.land_bias;
     let mut a = 1.0;
@@ -141,7 +145,8 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sam
     let mountain = smooth(-0.12, 0.30, oct[4].sample(p).x + cont * 0.35);
     let mesa = smooth(-0.08, 0.08, oct[5].sample(p).x) * s.mesa_amount * (1.0 - 0.8 * mountain);
     // Table mountains stand in groups where the ground is right for them.
-    let table = oct[9].sample(p).x + 0.45 * oct[10].sample(p).x + 0.16 * oct[11].sample(p).x + 0.06 * oct[12].sample(p).x;
+    let (bend, twist, curl, kink) = (oct[9].sample(p).x, oct[10].sample(p).x, oct[11].sample(p).x, oct[12].sample(p).x);
+    let table = bend + 0.45 * twist + 0.16 * curl + 0.06 * kink;
     let buttes = (smooth(0.13, 0.18, table) * 0.55 + smooth(0.27, 0.31, table) * 0.45) * mesa * smooth(0.0, 0.10, cont);
 
     let (mut amp, mut ridge, mut hill, mut weight) = (0.5f32, 0.0f32, 0.0f32, 1.0f32);
@@ -173,16 +178,33 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sam
     let terraced = mesa.max(smooth(0.02, 0.15, peak) * (0.25 + 0.9 * ridge).min(0.8));
     h += step * (terraced * land);
 
-    let cut = (1.0 - smooth(0.004, 0.045, oct[6].sample(p).x.abs())) * land * (1.0 - mountain) * (1.0 - smooth(0.0, 0.1, peak));
-    h -= cut * (h + 30.0).clamp(0.0, s.canyon_depth);
+    // Rivers follow the zero line of one smooth octave. Its slope turns the value into metres, so they keep their
+    // width; where it is nearly flat they widen to lakes.
+    let line = oct[6].sample(p);
+    let across = line.truncate_w() - up * line.truncate_w().dot(up);
+    let valley = line.x / (across.length().max(0.35) * oct[6].freq) + bend * 900.0 + twist * 350.0;
+    // Gorges alternate with wide valleys, where the river winds from side to side.
+    let room = 90.0 + 700.0 * smooth(-0.25, 0.15, w.x);
+    let river = valley + room * (1.9 * curl + 0.9 * kink);
+    let open = (1.0 - mountain) * smooth(0.0, 0.02, cont) * (1.0 - smooth(0.0, 0.1, peak));
+    let river_half = (210.0 - 150.0 * smooth(0.0, 0.35, cont)) * (1.0 + 0.5 * twist) * smooth(0.15, 0.55, open);
+    // The water falls gently towards the coast.
+    let level = cont.max(0.0) * 900.0 + 1.5;
+    let bank = (river.abs() - river_half).max(0.0);
+    let wall = (valley.abs() - room - river_half).max(0.0);
+    h -= (1.0 - smooth(40.0, 1000.0, wall)) * open * (h - level - 5.0 - bank * 0.04).clamp(0.0, s.canyon_depth);
+    h += (level - h) * (1.0 - smooth(0.0, 50.0 + room * 0.25, bank)) * smooth(0.0, 25.0, river_half);
 
     let cool = h.max(0.0) / 9500.0;
     let wob = oct[8].sample(p);
     Sample {
         height: h,
         temperature: (1.12 - up.y * up.y * s.cold - cool + wob.y * 0.06).clamp(0.0, 1.0),
-        moisture: (0.5 + wob.x * 0.9 + 0.15 * (1.0 - land)).clamp(0.0, 1.0),
+        // Green strips run along the water.
+        moisture: (0.5 + wob.x * 0.9 + 0.15 * (1.0 - land) + 0.22 * (1.0 - smooth(0.0, 2200.0, bank)) * smooth(0.0, 25.0, river_half)).clamp(0.0, 1.0),
         mesa: terraced,
+        river,
+        river_half,
     }
 }
 
@@ -195,7 +217,7 @@ impl TruncW for glam::Vec4 {
     }
 }
 
-/// One terrain vertex as stored in the GPU pool (16 bytes).
+/// One terrain vertex as stored in the GPU pool (20 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Debug, Default, PartialEq)]
 pub struct Vertex {
@@ -206,6 +228,8 @@ pub struct Vertex {
     pub normal_coarse: u32,
     /// unorm4x8: temperature, moisture, mesa, occlusion.
     pub material: u32,
+    /// snorm2x16: distance to the middle of the river / 16 km, half its width / 400 m.
+    pub river: u32,
 }
 
 pub const SIDE: usize = GRID as usize + 1;
@@ -245,6 +269,7 @@ pub fn generate_patch(s: &Shape, seed: u64, f: &PatchFrame, out: &mut [Vertex]) 
                 normal: oct_encode(n(1)),
                 normal_coarse: oct_encode(n(2)),
                 material: unorm4([t.temperature, t.moisture, t.mesa, ao]),
+                river: snorm2(t.river / 16_000.0, t.river_half / 400.0),
             };
             lo = lo.min(t.height.max(0.0));
             hi = hi.max(t.height.max(0.0));
@@ -267,6 +292,9 @@ pub fn oct_encode(n: Vec3) -> u32 {
     if p.z < 0.0 {
         (x, y) = ((1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y));
     }
+    snorm2(x, y)
+}
+fn snorm2(x: f32, y: f32) -> u32 {
     let q = |f: f32| (f.clamp(-1.0, 1.0) * 32767.0).round() as i32 as u32 & 0xffff;
     q(x) | (q(y) << 16)
 }

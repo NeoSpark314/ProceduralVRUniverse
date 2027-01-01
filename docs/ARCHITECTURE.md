@@ -41,7 +41,7 @@ When two goals conflict, the lower number wins.
   integer lattice plus a fraction. WGSL's `sin` and `cos` are too coarse, so `cube.rs` and `cube.wgsl` have their own.
 - **No cracks or pops.** Each vertex slides onto its parent's grid before the patch is swapped, and every level evaluates the
   same height function. Late children start in the parent's shape and blend in over 0.4 s. Skirts hide what rounding leaves.
-- **16 bytes per vertex**: height, two normals, and packed climate. Positions are rebuilt in the vertex shader.
+- **20 bytes per vertex**: height, two normals, packed climate, and the distance to the nearest river with its width. Positions are rebuilt in the vertex shader.
 - **Water is terrain.** Ground below sea level is flattened and shaded as water, so there is no blending and no overdraw.
 - **Trees are not stored.** A tree instance looks up its ground in the patch pool and decides from climate and slope
   whether it exists. They always come from one patch level, so they never move.
@@ -69,7 +69,7 @@ When two goals conflict, the lower number wins.
 
 ## Known limits
 
-- Rivers are not built yet. Canyons are noise, not water. Caves exist only inside giant rocks.
+- Rivers follow a line of the noise, so they wind and cut valleys but do not join each other or run downhill from a spring. Caves exist only inside giant rocks.
 - Clouds are a single curved layer. You pass through mist, not volume.
 - Planets do not turn or move along their orbits yet.
 - Only giant rocks cast shadows, not mountains or trees.

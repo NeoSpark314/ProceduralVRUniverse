@@ -8,7 +8,7 @@ struct Patch {
     tile_big: vec4f,   // offset, scale
     tile_small: vec4f,
 }
-struct Vertex { height: f32, normal: u32, normal_coarse: u32, material: u32 }
+struct Vertex { height: f32, normal: u32, normal_coarse: u32, material: u32, river: u32 }
 @group(2) @binding(0) var<storage, read> patches: array<Patch>;
 @group(2) @binding(1) var<storage, read> pool: array<Vertex>;
 fn oct_decode(e: u32) -> vec3f {

@@ -5,7 +5,7 @@ struct GenPatch {
     v: vec3f, av: f32,
     dir0: vec3f, slot: u32,
 }
-struct Vertex { height: f32, normal: u32, normal_coarse: u32, material: u32 }
+struct Vertex { height: f32, normal: u32, normal_coarse: u32, material: u32, river: u32 }
 const SIDE = 33u;
 const WIDE = 37u;
 const VERTS = SIDE * SIDE;
@@ -25,7 +25,7 @@ fn heights(@builtin(global_invocation_id) id: vec3u) {
     let t = terrain(s, id.z * OCTAVES, off * s.radius, p.dir0 + off, 14u);
     let i = (id.z * WIDE + id.y) * WIDE + id.x;
     scratch[i] = vec4f(off * s.radius + (p.dir0 + off) * max(t.height, 0.0), t.height);
-    scratch_mat[i] = vec4f(t.temperature, t.moisture, t.mesa, 0.0);
+    scratch_mat[i] = vec4f(f32(pack4x8unorm(vec4f(t.temperature, t.moisture, t.mesa, 0.0)) & 0xffffffu), t.river, t.river_half, 0.0);
 }
 
 fn sgn(x: f32) -> f32 { return select(-1.0, 1.0, x >= 0.0); }
@@ -50,7 +50,8 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
     let ao = clamp(0.75 + (h - mean) / run * 1.6, 0.0, 1.0);
     let m = scratch_mat[c];
     pool[patches[id.z].slot * VERTS + id.y * SIDE + id.x] =
-        Vertex(h, oct_encode(fine), oct_encode(coarse), pack4x8unorm(vec4f(m.xyz, ao)));
+        Vertex(h, oct_encode(fine), oct_encode(coarse), u32(m.x) | (pack4x8unorm(vec4f(0.0, 0.0, 0.0, ao)) & 0xff000000u),
+            pack2x16snorm(vec2f(m.y / 16000.0, m.z / 400.0)));
     let b = max(h, 0.0) * 8.0;
     atomicMin(&bounds[id.z * 2u], i32(floor(b)));
     atomicMax(&bounds[id.z * 2u + 1u], i32(ceil(b)));

@@ -246,7 +246,7 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             hill_height: if matches!(look, Look::Pillars) { 900.0 } else { 520.0 },
             mesa_step: 420.0,
             mesa_amount: mesa,
-            canyon_depth: 700.0,
+            canyon_depth: 900.0,
             warp: 2600.0,
             kind: 0,
             scale,
