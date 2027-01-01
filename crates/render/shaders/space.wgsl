@@ -107,6 +107,8 @@ fn body_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     o.n = n;
     o.id = ii;
     o.dim = mix(0.5, 1.0, b.radius / r);
+    // The picture of a planet that is fading in lies over its ground.
+    if (b.cover < 1.0) { o.pos.z *= 1.0 + 1.2 * b.radius / d; }
     return o;
 }
 @fragment
@@ -129,7 +131,7 @@ fn body_fs(i: BodyV) -> @location(0) vec4f {
     let rim = pow(1.0 - max(dot(N, -dir), 0.0), 3.0) * smoothstep(-0.2, 0.3, mu);
     let c = (pow(tex.rgb, vec3f(1.35)) * vec3f(1.05, 0.95, 0.9) * lit + b.rim * rim * 0.5) * SUN_POWER * 0.22 * i.dim;
     let s = sky(dir);
-    return vec4f(finish_color(c * s.a + s.rgb), 1.0);
+    return vec4f(finish_color(c * s.a + s.rgb), 1.0) * b.cover;
 }
 
 struct RingV { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) @interpolate(flat) id: u32 }

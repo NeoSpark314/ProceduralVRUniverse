@@ -29,6 +29,8 @@ pub struct Config {
     /// How far they are drawn.
     pub scatter_range: f64,
     pub max_scatter: usize,
+    /// Trees and their shadows reach this far beyond the ground they stand on, in metres.
+    pub scatter_margin: f32,
     /// Wider cells carry groves, which take over where single trees end.
     pub grove_edge: f64,
     pub grove_range: f64,
@@ -39,7 +41,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96, grove_edge: 1200.0, grove_range: 6000.0, max_groves: 64 }
+        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96, scatter_margin: 130.0, grove_edge: 1200.0, grove_range: 6000.0, max_groves: 64 }
     }
 }
 
@@ -90,10 +92,11 @@ impl Bounds {
             radius: h.length(),
         }
     }
-    fn in_view(&self, ctx: &Ctx) -> bool {
+    /// `margin`: how far things on the patch can stick out of its box.
+    fn in_view(&self, ctx: &Ctx, margin: f32) -> bool {
         let c = (self.center - ctx.cam).as_vec3().extend(1.0);
         let reach = |p: &Vec4| self.axes.iter().map(|a| p.truncate().dot(*a).abs()).sum::<f32>();
-        ctx.views.is_empty() || ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -reach(p)))
+        ctx.views.is_empty() || ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -reach(p) - margin))
     }
 }
 
@@ -106,10 +109,19 @@ struct Node {
     min_h: f32,
     max_h: f32,
     bounds: Bounds,
+    /// Its four quarters, in the order of `PatchId::child`.
+    quarters: [(PatchFrame, Bounds); 4],
     last_used: u64,
     /// When the children were last shown, and since when without a break.
     split_frame: u64,
     split_time: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Quarter {
+    Hidden,
+    Full,
+    Coarse,
 }
 
 /// A patch to draw this frame.
@@ -124,6 +136,9 @@ pub struct DrawPatch {
     pub center: Vec3,
     /// Distance where the patch has fully become its parent's shape.
     pub morph_end: f32,
+    /// For each quarter: is it in view, and does it still have its parent's shape as a whole? Then every second
+    /// vertex is enough.
+    pub quarters: [Quarter; 4],
     /// 0 = still shaped like the parent, 1 = fully blended in.
     pub fade: f32,
     pub distance: f32,
@@ -215,6 +230,7 @@ impl Streamer {
                 min_h: 0.0,
                 max_h: 0.0,
                 bounds: Bounds::default(),
+                quarters: [(PatchFrame::new(PatchId::root(0)), Bounds::default()); 4],
                 last_used: 0,
                 split_frame: 0,
                 split_time: 0.0,
@@ -251,6 +267,10 @@ impl Streamer {
         n.min_h = min_h;
         n.max_h = max_h;
         n.bounds = Bounds::new(&n.frame, self.radius, min_h, max_h);
+        n.quarters = std::array::from_fn(|k| {
+            let f = PatchFrame::new(n.id.child(k as u32));
+            (f, Bounds::new(&f, self.radius, min_h, max_h))
+        });
         self.in_flight -= 1;
     }
 
@@ -298,34 +318,39 @@ impl Streamer {
 
     /// (distance, closest direction) from `cam` to the patch's surface.
     fn distance(&self, n: &Node, cam: DVec3) -> (f64, DVec3) {
+        self.distance_to(&n.frame, &n.bounds, n, cam)
+    }
+    fn distance_to(&self, frame: &PatchFrame, bounds: &Bounds, n: &Node, cam: DVec3) -> (f64, DVec3) {
         let r = cam.length();
         let (lo, hi) = (self.radius + n.min_h as f64, self.radius + n.max_h as f64);
-        match n.frame.closest_dir(cam / r) {
-            Some(d) => ((cam - d * r.clamp(lo, hi)).length() * 0.98, d),
+        match frame.closest_dir(cam / r) {
+            // Seen from the side, the nearest point of a mountain is not its top.
+            Some(d) => ((cam - d * d.dot(cam).clamp(lo, hi)).length() * 0.98, d),
             None => {
-                (((cam - n.bounds.center).length() - n.bounds.radius).max(0.0), n.frame.dir)
+                (((cam - bounds.center).length() - bounds.radius).max(0.0), frame.dir)
             }
         }
     }
 
-    fn visible(&self, n: &Node, ctx: &Ctx, closest: DVec3) -> bool {
+    fn visible(&self, n: &Node, ctx: &Ctx, closest: DVec3, margin: f32) -> bool {
+        self.above_horizon(n, ctx, closest) && n.bounds.in_view(ctx, margin)
+    }
+    fn above_horizon(&self, n: &Node, ctx: &Ctx, closest: DVec3) -> bool {
         // Below the horizon: even the highest point is hidden by the sea-level sphere.
         let top = (self.radius / (self.radius + n.max_h as f64)).acos();
         let ang = closest.dot(ctx.cam_dir).clamp(-1.0, 1.0).acos();
-        if ang > ctx.horizon + top + 1e-4 {
-            return false;
-        }
-        n.bounds.in_view(ctx)
+        ang <= ctx.horizon + top + 1e-4
     }
 
     fn visit(&mut self, i: u32, ctx: &Ctx, fade: f32) {
         let n = &self.nodes[i as usize];
         let (dist, closest) = self.distance(n, ctx.cam);
-        let vis = self.visible(n, ctx, closest);
+        let vis = self.visible(n, ctx, closest, 0.0);
+        let trees = dist < self.rings[1].1 && (vis || self.visible(n, ctx, closest, self.cfg.scatter_margin));
         let (level, n_id) = (n.id.level, n.id);
         let child_range = self.range(level + 1);
         for (k, (cell, range)) in self.rings.into_iter().enumerate() {
-            if level == cell && vis && dist < range {
+            if level == cell && trees && dist < range {
                 let d = self.draw(i, ctx, 1.0, dist, range);
                 let list = if k == 0 { &mut self.scatter } else { &mut self.groves };
                 list.push(d);
@@ -354,7 +379,9 @@ impl Streamer {
             if split && ready {
                 let n = &mut self.nodes[i as usize];
                 if n.split_frame + 1 != self.frame_no {
-                    n.split_time = self.time;
+                    // On time, the children still have their parent's shape and morph with distance. Only late ones
+                    // blend over time: until they catch up, they do not match their neighbours.
+                    n.split_time = if dist > child_range * 0.985 { f64::NEG_INFINITY } else { self.time };
                 }
                 n.split_frame = self.frame_no;
                 let f = (((self.time - n.split_time) as f32) / self.cfg.fade).clamp(0.0, 1.0);
@@ -370,7 +397,9 @@ impl Streamer {
         if vis {
             let end = if level == 0 { f64::from(f32::MAX) } else { self.range(level) };
             let d = self.draw(i, ctx, fade, dist, end);
-            self.draws.push(d);
+            self.draws.push(DrawPatch { quarters: self.quarters(i, ctx, end), ..d });
+        }
+        if trees {
             for (k, (cell, range)) in self.rings.into_iter().enumerate() {
                 if level < cell && level + MAX_COARSER >= cell && dist < range {
                     self.scatter_coarse(i, n_id, [0.0, 0.0, 1.0], ctx, k);
@@ -387,7 +416,7 @@ impl Streamer {
         let n = &self.nodes[i as usize];
         let bounds = Bounds::new(&frame, self.radius, n.min_h, n.max_h);
         let dist = ((ctx.cam - bounds.center).length() - bounds.radius).max(0.0);
-        if dist > range || !bounds.in_view(ctx) {
+        if dist > range || !bounds.in_view(ctx, self.cfg.scatter_margin) {
             return;
         }
         if id.level < cell {
@@ -403,6 +432,20 @@ impl Streamer {
         list.push(d);
     }
 
+    fn quarters(&self, i: u32, ctx: &Ctx, end: f64) -> [Quarter; 4] {
+        let n = &self.nodes[i as usize];
+        n.quarters.each_ref().map(|(frame, bounds)| {
+            let (dist, closest) = self.distance_to(frame, bounds, n, ctx.cam);
+            if !bounds.in_view(ctx, 0.0) || !self.above_horizon(n, ctx, closest) {
+                Quarter::Hidden
+            } else if dist > end {
+                Quarter::Coarse
+            } else {
+                Quarter::Full
+            }
+        })
+    }
+
     fn draw(&self, i: u32, ctx: &Ctx, fade: f32, dist: f64, end: f64) -> DrawPatch {
         let n = &self.nodes[i as usize];
         DrawPatch {
@@ -411,6 +454,7 @@ impl Streamer {
             id: n.id,
             frame: n.frame,
             center: (n.frame.dir * self.radius - ctx.cam).as_vec3(),
+            quarters: [Quarter::Full; 4],
             morph_end: end as f32,
             fade,
             distance: dist as f32,
@@ -452,6 +496,7 @@ impl Streamer {
             min_h: 0.0,
             max_h: 0.0,
             bounds: Bounds::default(),
+            quarters: n.quarters,
             last_used: self.frame_no,
             split_frame: 0,
             split_time: 0.0,

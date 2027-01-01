@@ -35,6 +35,8 @@ pub struct Pipelines {
     pub tree: wgpu::RenderPipeline,
     pub tree_shade: wgpu::RenderPipeline,
     pub body: wgpu::RenderPipeline,
+    /// For a planet that fades in.
+    pub body_over: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
     pub star: wgpu::RenderPipeline,
     pub ring: wgpu::RenderPipeline,
@@ -103,12 +105,15 @@ impl Pipelines {
             write: bool,
             cull: bool,
             blend: bool,
+            /// Instances come from a list of numbers.
+            list: bool,
         }
+        let list = [Some(wgpu::VertexBufferLayout { array_stride: 4, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Uint32] })];
         let make = |d: Draw| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(d.fs),
                 layout: Some(d.layout),
-                vertex: wgpu::VertexState { module: d.module, entry_point: Some(d.vs), compilation_options: Default::default(), buffers: &[] },
+                vertex: wgpu::VertexState { module: d.module, entry_point: Some(d.vs), compilation_options: Default::default(), buffers: if d.list { &list } else { &[] } },
                 primitive: wgpu::PrimitiveState { cull_mode: d.cull.then_some(wgpu::Face::Back), ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
@@ -132,20 +137,21 @@ impl Pipelines {
                 cache: None,
             })
         };
-        let space = |vs, fs, write, cull, blend| make(Draw { module: &space_mod, layout: &space_pl, vs, fs, write, cull, blend });
+        let space = |vs, fs, write, cull, blend| make(Draw { module: &space_mod, layout: &space_pl, vs, fs, write, cull, blend, list: false });
         Self {
-            terrain: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "vs", fs: "fs", write: true, cull: true, blend: false }),
-            tree_shade: make(Draw { module: &tree_mod, layout: &card_pl, vs: "shade_vs", fs: "shade_fs", write: false, cull: false, blend: true }),
-            tree: make(Draw { module: &tree_mod, layout: &card_pl, vs: "tree_vs", fs: "tree_fs", write: true, cull: false, blend: false }),
+            terrain: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "vs", fs: "fs", write: true, cull: true, blend: false, list: true }),
+            tree_shade: make(Draw { module: &tree_mod, layout: &card_pl, vs: "shade_vs", fs: "shade_fs", write: false, cull: false, blend: true, list: false }),
+            tree: make(Draw { module: &tree_mod, layout: &card_pl, vs: "tree_vs", fs: "tree_fs", write: true, cull: false, blend: false, list: false }),
             body: space("body_vs", "body_fs", true, true, false),
+            body_over: space("body_vs", "body_fs", false, true, true),
             sky: space("sky_vs", "sky_fs", false, false, false),
             star: space("star_vs", "star_fs", false, false, true),
             ring: space("ring_vs", "ring_fs", false, false, true),
             cloud: space("cloud_vs", "cloud_fs", false, false, true),
-            rock: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "rock_vs", fs: "rock_fs", write: true, cull: true, blend: false }),
-            plant: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "part_vs", fs: "plant_fs", write: true, cull: false, blend: false }),
-            falls: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "part_vs", fs: "falls_fs", write: false, cull: false, blend: true }),
-            sea: make(Draw { module: &sea_mod, layout: &space_pl, vs: "sea_vs", fs: "sea_fs", write: true, cull: false, blend: true }),
+            rock: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "rock_vs", fs: "rock_fs", write: true, cull: true, blend: false, list: false }),
+            plant: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "part_vs", fs: "plant_fs", write: true, cull: false, blend: false, list: false }),
+            falls: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "part_vs", fs: "falls_fs", write: false, cull: false, blend: true, list: false }),
+            sea: make(Draw { module: &sea_mod, layout: &space_pl, vs: "sea_vs", fs: "sea_fs", write: true, cull: false, blend: true, list: false }),
             rock_shadow: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("landmark shadows"),
                 layout: Some(&rock_pl),
@@ -164,7 +170,7 @@ impl Pipelines {
                 cache: None,
             }),
             rock_layout,
-            card: make(Draw { module: &space_mod, layout: &card_pl, vs: "card_vs", fs: "card_fs", write: false, cull: false, blend: true }),
+            card: make(Draw { module: &space_mod, layout: &card_pl, vs: "card_vs", fs: "card_fs", write: false, cull: false, blend: true, list: false }),
             transmittance: gpu::compute(device, &lut_pl, &atmo_mod, "transmittance"),
             sky_view: gpu::compute(device, &lut_pl, &atmo_mod, "sky_view"),
             air: gpu::compute(device, &lut_pl, &atmo_mod, "air_volume"),

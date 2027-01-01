@@ -109,7 +109,7 @@ fn air_volume(@builtin(global_invocation_id) id: vec3u) {
     let mu = cos(th); let st = sin(th);
     let az = f32(id.x) / f32(n.x - 1u) * PI;
     let dir2 = vec3f(st * cos(az), mu, st * sin(az));
-    let s = air_span(mu);
+    let s = air_span(mu, row >= half);
     var m = March(vec3f(0.0), vec3f(1.0));
     textureStore(out_air, vec3u(id.xy, 0u), vec4f(0.0, 0.0, 0.0, 1.0));
     var prev = s.near;

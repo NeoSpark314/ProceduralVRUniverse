@@ -47,7 +47,8 @@ pub struct GpuBody {
     pub kind: u32,
     /// Quads along one face of the sphere mesh.
     pub grid: u32,
-    pub _pad: f32,
+    /// Opacity. Below one only for a planet that fades in.
+    pub cover: f32,
 }
 
 impl GpuBody {
@@ -64,7 +65,7 @@ impl GpuBody {
             albedo: index,
             kind: (b.kind == Kind::GasGiant) as u32,
             grid: 3,
-            _pad: 0.0,
+            cover: 1.0,
         }
     }
 }

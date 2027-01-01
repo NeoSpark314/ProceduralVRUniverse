@@ -16,6 +16,10 @@ use web_time::Instant;
 pub const NEAR: f32 = 0.1;
 /// Terrain and atmosphere take over from the distant-planet view at this many radii.
 const ACTIVE_RANGE: f64 = 40.0;
+/// Over this part of the way closer a planet's ground and air replace its picture from afar. It takes
+/// `ARRIVAL_TIME` seconds at least, counted from the moment the ground is there.
+const ARRIVAL: f64 = 0.4;
+const ARRIVAL_TIME: f64 = 0.7;
 
 /// Position and projection of one eye in the ship's seat. Metres; -Z is forward.
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +67,7 @@ pub struct Engine {
     pub route: Option<(Route, f64)>,
     pub style: Style,
     streamer: Option<(usize, Streamer)>,
+    arrived: f64,
     settings: Settings,
     time: f64,
     last_head: Option<DVec3>,
@@ -94,8 +99,10 @@ fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
             return false;
         }
         let enter = -half - root.sqrt();
-        // The sea fades out right in front of the head.
-        enter > 900.0 && enter < len && sea_cover_fine(b, (cam + ray * enter).normalize()) > 0.66
+        let at = (cam + ray * enter).normalize();
+        // The sea fades out right in front of the head, and on the night side when seen from space.
+        let lit = enter < 55_000.0 || at.dot(-b.position.normalize()) > 0.09;
+        enter > 900.0 && enter < len && lit && sea_cover_fine(b, at) > 0.66
     })
 }
 
@@ -105,7 +112,7 @@ impl Engine {
         let mut renderer = Renderer::new(device, queue, format, settings.samples, settings.stream.slots, &system);
         renderer.variants = settings.variants;
         let (position, rotation) = routes::start(&system);
-        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, settings, time: 0.0, last_head: None, next_pose: None, cull_as: None }
+        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, arrived: 1.0, settings, time: 0.0, last_head: None, next_pose: None, cull_as: None }
     }
 
     pub fn play(&mut self, route: Option<Route>) {
@@ -148,6 +155,7 @@ impl Engine {
         let near = self.system.nearest(head);
         let b = &self.system.bodies[near];
         let active = (b.kind == Kind::Terrain && (head - b.position).length() < b.radius() * ACTIVE_RANGE).then_some(near);
+        let closeness = self.closeness(near, head);
         if self.streamer.as_ref().map(|s| s.0) != active {
             // Results still on their way belong to the planet we left.
             while self.streamer.as_ref().is_some_and(|s| s.1.in_flight() > 0) {
@@ -162,6 +170,8 @@ impl Engine {
                     break;
                 }
             }
+            // Planets that appear at the edge of their range fade in; a start on the ground does not.
+            self.arrived = f64::from(closeness > 0.5);
             self.streamer = active.map(|i| (i, Streamer::new(self.settings.stream, self.system.bodies[i].radius(), 0.3)));
         }
         // Waiting for the GPU happens in repeatable replays only, so it does not count.
@@ -187,13 +197,15 @@ impl Engine {
                 s.groves.retain(|d| !hidden_by_sea(body, cam, d));
             }
         }
+        let there = self.streamer.as_ref().is_some_and(|s| !s.1.draws.is_empty() || self.arrived > 0.0);
+        self.arrived = if there { closeness.min(self.arrived + dt / ARRIVAL_TIME) } else { 0.0 };
         let t1 = Instant::now();
 
         let (draws, scatter, groves, requests, stats) = match &self.streamer {
             Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.groves[..], &s.requests[..], s.stats),
             None => (&[][..], &[][..], &[][..], &[][..], Default::default()),
         };
-        let frame = Frame { head, time: self.time, system: &self.system, active, draws, scatter, groves, requests, style: &self.style };
+        let frame = Frame { head, time: self.time, system: &self.system, active, arrived: self.arrived as f32, draws, scatter, groves, requests, style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
         let t2 = Instant::now();
@@ -223,9 +235,17 @@ impl Engine {
             Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..], &s.groves[..]),
             None => (None, &[][..], &[][..], &[][..]),
         };
-        let frame = Frame { head, time: self.time + dt, system: &self.system, active, draws, scatter, groves, requests: &[], style: &self.style };
+        let frame = Frame { head, time: self.time + dt, system: &self.system, active, arrived: self.arrived as f32, draws, scatter, groves, requests: &[], style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
+    }
+
+    /// 0 where a planet takes over from its picture, or from another planet; 1 well inside its range.
+    fn closeness(&self, near: usize, head: DVec3) -> f64 {
+        let away = |b: &Body| (head - b.position).length() / b.radius();
+        let bodies = &self.system.bodies;
+        let edge = bodies.iter().enumerate().filter(|(i, _)| *i != near).map(|(_, b)| away(b)).fold(ACTIVE_RANGE, f64::min);
+        ((edge / away(&bodies[near]) - 1.0) / ARRIVAL).clamp(0.0, 1.0)
     }
 
     /// Name of the nearest body and height above its ground in metres.

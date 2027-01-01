@@ -17,7 +17,7 @@ fn layer_edge(x: f32) -> vec2f {
     return vec2f(smoothstep(0.78, 1.0, v) - (1.0 - smoothstep(0.0, 0.16, v)), 1.0 - smoothstep(0.0, 0.14, v));
 }
 @vertex
-fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V {
+fn vs(@builtin(vertex_index) vi: u32, @location(0) ii: u32) -> V {
     let p = patches[ii];
     // Indices beyond the grid are skirt vertices: the edge again, pushed down.
     let skirt = vi >= 1089u;
@@ -49,7 +49,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V {
     let radial = normalize(dir0 + off);
     let h = mix(own.height, far.height, m);
     var rel = p.center + off * R + (dir0 + off) * max(h, 0.0);
-    if (skirt) { rel -= radial * p.edge * 0.03; }
+    if (skirt) { rel -= radial * p.edge * 0.08; }
 
     var o: V;
     o.pos = view.view_proj * vec4f(rel, 1.0);

@@ -3,7 +3,7 @@ struct Globals {
     planet: vec4f,    // centre relative to the head, radius
     up: vec4f,        // head's up direction on the planet, altitude
     sun_h: vec4f,     // horizontal direction towards the sun, cloud cover
-    horizon: vec4f,   // horizon angle from zenith, top limit angle, entry distance, active (0/1)
+    horizon: vec4f,   // horizon angle from zenith, top limit angle, how far it has faded in, active (0/1)
     rayleigh: vec4f,  // coefficient, scale height
     mie: vec4f,       // coefficient, scale height, atmosphere thickness, cloud altitude
     time: vec4f,      // seconds, exposure, encode sRGB (0/1), fog per pixel (0/1)
@@ -25,7 +25,7 @@ struct Body {
     center: vec3f, radius: f32,
     axis: vec3f, ring_in: f32,
     rim: vec3f, ring_out: f32,
-    albedo_index: u32, kind: u32, grid: u32, pad1: f32,
+    albedo_index: u32, kind: u32, grid: u32, cover: f32,
 }
 struct View { view_proj: mat4x4f, eye: vec4f }
 
@@ -76,7 +76,9 @@ fn landmark_shadow(rel: vec3f) -> f32 {
             let z = 0.5 + (p.z + m.w) / (2.0 * SHADE_DEPTH) + 0.0017 / (m.x * SHADE_DEPTH);
             let lit = textureSampleCompareLevel(t_shade, cmp, vec2f(q.x, -q.y) * 0.5 + 0.5, i, z);
             // Shadows dissolve where the sun only grazes the planet.
-            return mix(1.0, lit, smoothstep(0.0, 0.06, dot(normalize(rel - g.planet.xyz), g.sun.xyz)));
+            // They also dissolve before the map ends, at a distance that does not jump with the map.
+            let near = 1.0 - smoothstep(0.78, 1.0, max(abs(p.x), abs(p.y)) / g.sun_y.w);
+            return mix(1.0, lit, near * smoothstep(0.0, 0.06, dot(normalize(rel - g.planet.xyz), g.sun.xyz)));
         }
     }
     return out;
@@ -127,6 +129,8 @@ fn azimuth(dir: vec3f) -> f32 {
 fn zenith(dir: vec3f) -> f32 { return acos(clamp(dot(dir, g.up.xyz), -1.0, 1.0)); }
 
 // Light scattered in (rgb) and share that passes through (a), all the way to space.
+// A planet that comes into range gains its air little by little.
+fn arriving(a: vec4f) -> vec4f { return mix(vec4f(0.0, 0.0, 0.0, 1.0), a, g.horizon.z); }
 fn sky(dir: vec3f) -> vec4f {
     if (g.horizon.w < 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let th = zenith(dir);
@@ -137,19 +141,24 @@ fn sky(dir: vec3f) -> vec4f {
     let s = textureSampleLevel(t_sky, lin, uv, 0.0);
     // Fade the rim seen from space.
     let edge = select(1.0, smoothstep(0.0, 0.06, 1.0 - x), g.horizon.y > 0.0);
-    return vec4f(s.rgb * edge, mix(1.0, s.a, edge));
+    return arriving(vec4f(s.rgb * edge, mix(1.0, s.a, edge)));
 }
 
 struct Span { near: f32, far: f32 }
-fn air_span(mu: f32) -> Span {
+// Above zero where a line of sight meets the ground.
+fn to_ground(mu: f32) -> f32 {
+    let b = (g.planet.w + g.up.w) * mu;
+    return select(-1.0, b * b - g.up.w * (2.0 * g.planet.w + g.up.w), mu < 0.0);
+}
+// Table and lookup must agree on which side of the horizon they are: the angle alone is too coarse to tell.
+fn air_span(mu: f32, below: bool) -> Span {
     let R = g.planet.w; let alt = g.up.w; let r = R + alt; let H = g.mie.z;
     let b = r * mu;
-    let dg = b * b - alt * (r + R);              // ground
     let ca = (alt - H) * (r + R + H);
     let da = max(b * b - ca, 0.0);               // top of the atmosphere
     let near = select(0.0, max(-b - sqrt(da), 0.0), alt > H);
     var far = -b + sqrt(da);
-    if (dg > 0.0 && mu < 0.0) { far = -b - sqrt(dg); }
+    if (below) { far = -b - sqrt(max(to_ground(mu), 0.0)); }
     return Span(near, max(far, near + 1.0));
 }
 // Haze between the head and a point.
@@ -158,19 +167,20 @@ fn air(dir: vec3f, dist: f32) -> vec4f {
     let mu = clamp(dot(dir, g.up.xyz), -1.0, 1.0);
     let th = acos(mu);
     let n = vec3f(textureDimensions(t_air));
+    let below = to_ground(mu) > 0.0;
     var v: f32;
     let px = 0.5 / n.y;
-    if (th < g.horizon.x) {
+    if (!below) {
         let x = clamp((g.horizon.x - th) / (g.horizon.x - g.horizon.y), 0.0, 1.0);
         v = 0.5 - px - sqrt(x) * (0.5 - 2.0 * px);
     } else {
         let x = clamp((th - g.horizon.x) / (PI - g.horizon.x), 0.0, 1.0);
         v = 0.5 + px + sqrt(x) * (0.5 - 2.0 * px);
     }
-    let s = air_span(mu);
+    let s = air_span(mu, below);
     let w = sqrt(clamp((dist - s.near) / (s.far - s.near), 0.0, 1.0));
     let u = azimuth(dir) * (1.0 - 1.0 / n.x) + 0.5 / n.x;
-    return textureSampleLevel(t_air, lin, vec3f(u, v, w * (1.0 - 1.0 / n.z) + 0.5 / n.z), 0.0);
+    return arriving(textureSampleLevel(t_air, lin, vec3f(u, v, w * (1.0 - 1.0 / n.z) + 0.5 / n.z), 0.0));
 }
 
 fn cloud_cover(dir: vec3f) -> f32 {
@@ -241,7 +251,7 @@ fn piles(rel: vec3f) -> vec4f {
         let flat = d - g.up.xyz * dot(d, g.up.xyz);
         // A wall around the group, a little lower in its middle.
         let x = dot(flat, flat) / (p.w * p.w);
-        let k = exp(-x * x);
+        let k = exp(-x * x) * (1.0 - smoothstep(0.75, 0.99, length(p.xyz) / g.sun_x.w));
         if (k > out.w) { out = vec4f(flat * (-4.0 * x * k / (p.w * p.w)), k); }
     }
     return out;

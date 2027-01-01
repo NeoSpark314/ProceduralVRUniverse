@@ -50,6 +50,8 @@ pub struct Landmarks {
     pub falls_draws: Vec<((u32, u32), u32)>,
     shade_key: [Option<[i64; 3]>; 2],
     pub shade: [[f32; 4]; 2],
+    /// Shadows end this far from the head, measured across the sunlight.
+    pub shade_range: f32,
     /// Shadow maps to redraw this frame: map and range of rocks.
     pub shade_draws: Vec<(usize, u32, u32)>,
 }
@@ -106,6 +108,7 @@ impl Landmarks {
             falls_draws: Vec::new(),
             shade_key: [None; 2],
             shade: [[0.0; 4]; 2],
+            shade_range: 0.0,
             shade_draws: Vec::new(),
         }
     }
@@ -116,10 +119,12 @@ impl Landmarks {
     }
 
     /// The groups nearest to the head, with the size of the cloud bank around each.
-    pub fn piles(&self, head: DVec3, sea_level: f64) -> [[f32; 4]; 8] {
+    pub fn piles(&self, head: DVec3, sea_level: f64) -> ([[f32; 4]; 8], f32) {
         let mut near: Vec<_> = self.places.iter().filter(|l| l.leader).map(|l| (l.dir * sea_level - head, l.height * 0.62)).collect();
         near.sort_unstable_by(|a, b| a.0.length_squared().total_cmp(&b.0.length_squared()));
-        std::array::from_fn(|i| near.get(i).map_or([0.0; 4], |(p, h)| p.as_vec3().extend(*h as f32).to_array()))
+        // Only eight fit. The distance of the ninth tells the shader where they have to be flat.
+        let end = near.get(8).map_or(1e9, |n| n.0.length()) as f32;
+        (std::array::from_fn(|i| near.get(i).map_or([0.0; 4], |(p, h)| p.as_vec3().extend(*h as f32).to_array())), end)
     }
 
     fn rock(l: &Landmark, radius: f64, from: DVec3) -> Rock {
@@ -192,6 +197,8 @@ impl Landmarks {
     fn update_shade(&mut self, queue: &wgpu::Queue, head: DVec3, radius: f64, sun: [DVec3; 3]) {
         let high = head.length() - radius;
         let wide = WIDE_SHADE * if high > 60_000.0 { 2.0 } else { 1.0 };
+        let t = ((high - 60_000.0) / 60_000.0).clamp(0.0, 1.0);
+        self.shade_range = (WIDE_SHADE * 0.9 * (1.0 + t)) as f32;
         for (map, half) in [NEAR_SHADE, wide].into_iter().enumerate() {
             let step = half / 6.0;
             let at = sun.map(|a| head.dot(a));

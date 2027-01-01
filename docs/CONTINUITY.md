@@ -65,4 +65,7 @@ not shimmer, only one that varies. The supersampled picture is held against one 
 | transfer 29.50 s | 44 | A slit opens in a mountain and the sky shows through |
 | pillars, throughout | swim 24 | The cloud sea's mesh moves with the head, so its edges wander |
 
+All of these except the wandering cloud edges were fixed the same day: `check.py popping` then found no clear pop in any of the
+six flights. The slit was not a hole but wrong haze on a single vertex in front of the horizon.
+
 Shimmer is highest in lowland, ascent and descent (about 8%), against 0.2% in hover. No flight has an eye mismatch.

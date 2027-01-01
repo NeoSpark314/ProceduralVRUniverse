@@ -88,9 +88,20 @@ impl PatchFrame {
         if d < 0.15 {
             return None;
         }
-        let a = (dir.dot(self.u) / d).atan().clamp(self.au - self.half, self.au + self.half);
-        let b = (dir.dot(self.v) / d).atan().clamp(self.av - self.half, self.av + self.half);
-        Some((n + self.u * a.tan() + self.v * b.tan()).normalize())
+        let (a, b) = ((dir.dot(self.u) / d).atan(), (dir.dot(self.v) / d).atan());
+        let limit = |x: f64, mid: f64| x.clamp(mid - self.half, mid + self.half);
+        if limit(a, self.au) == a && limit(b, self.av) == b {
+            return Some(dir);
+        }
+        // Outside: every edge is part of a great circle, so look along the nearer edge of each pair.
+        let along = |fixed: DVec3, free: DVec3, mid: f64| {
+            let m = (n + fixed).normalize();
+            let t = limit((dir.dot(free) / (dir.dot(m) * m.dot(n))).atan(), mid);
+            (n + fixed + free * t.tan()).normalize()
+        };
+        let p = along(self.u * limit(a, self.au).tan(), self.v, self.av);
+        let q = along(self.v * limit(b, self.av).tan(), self.u, self.au);
+        Some(if p.dot(dir) > q.dot(dir) { p } else { q })
     }
 }
 

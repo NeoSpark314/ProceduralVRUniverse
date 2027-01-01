@@ -9,7 +9,7 @@ mod uniforms;
 use bytemuck::Zeroable;
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use pipelines::{Gen, Pipelines};
-use pvu_stream::{DrawPatch, Request, MORPH_START};
+use pvu_stream::{DrawPatch, Quarter, Request, MORPH_START};
 use pvu_world::cube::GRID;
 use pvu_world::noise::OctaveBase;
 use pvu_world::style::Style;
@@ -134,6 +134,8 @@ pub struct Frame<'a> {
     pub system: &'a System,
     /// The body with terrain and atmosphere, if any is near.
     pub active: Option<usize>,
+    /// How far the active planet has faded in: 0 shows only its picture from afar, 1 only its ground and air.
+    pub arrived: f32,
     pub draws: &'a [DrawPatch],
     /// Patches that carry trees.
     pub scatter: &'a [DrawPatch],
@@ -194,7 +196,11 @@ pub struct Renderer {
     body_grids: [u32; MAX_BODIES],
     pool: wgpu::Buffer,
     indices: wgpu::Buffer,
-    index_counts: (u32, u32),
+    /// For every quarter of a patch, in full and with every second vertex: first index, indices without skirts, with skirts.
+    index_ranges: [(u32, u32, u32); 8],
+    /// Which patches to draw with each range, one list after the other.
+    parts: wgpu::Buffer,
+    part_draws: Vec<(usize, u32, u32)>,
     frame_bg: wgpu::BindGroup,
     /// For the passes that write the lookup tables the main group reads.
     lut_bg: [wgpu::BindGroup; 2],
@@ -225,6 +231,7 @@ pub struct Renderer {
     timing: Option<Timing>,
     gpu_ms: Vec<[f32; 4]>,
     active: Option<usize>,
+    arriving: bool,
     frame_no: u64,
     cloud_altitude: f32,
     scratch_draws: Vec<GpuPatch>,
@@ -266,7 +273,8 @@ impl Renderer {
         let draws = gpu::buffer(device, "draws", (size_of::<GpuPatch>() * MAX_DRAWS) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let scatter = gpu::buffer(device, "scatter", (size_of::<GpuPatch>() * MAX_SCATTER) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let pool = gen.pool.clone();
-        let (index_data, grid_count) = grid_indices();
+        let (index_data, index_ranges) = grid_indices();
+        let parts = gpu::buffer(device, "patch parts", (MAX_DRAWS * 16) as u64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let indices = gpu::buffer(device, "indices", (index_data.len() * 2) as u64, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST);
         queue.write_buffer(&indices, 0, bytemuck::cast_slice(&index_data));
 
@@ -364,7 +372,9 @@ impl Renderer {
             body_grids: [0; MAX_BODIES],
             pool,
             indices,
-            index_counts: (grid_count, index_data.len() as u32),
+            index_ranges,
+            parts,
+            part_draws: Vec::with_capacity(8),
             frame_bg,
             lut_bg,
             lut_out,
@@ -392,6 +402,7 @@ impl Renderer {
             timing,
             gpu_ms: Vec::with_capacity(16),
             active: None,
+            arriving: false,
             frame_no: 0,
             cloud_altitude: 4200.0,
             scratch_draws: Vec::with_capacity(MAX_DRAWS),
@@ -492,6 +503,7 @@ impl Renderer {
             self.card_count = cards.len() as u32;
             self.queue.write_buffer(&self.card_buf, 0, bytemuck::cast_slice(cards));
         }
+        self.arriving = body.is_some() && frame.arrived < 1.0;
         let others = self.write_bodies(frame);
 
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -650,7 +662,7 @@ impl Renderer {
             g.horizon = [
                 (pi - (r / rr).asin()) as f32,
                 if rr > top { (pi - (top / rr).asin()) as f32 } else { 0.0 },
-                0.0,
+                frame.arrived,
                 1.0,
             ];
             g.rayleigh = (a.rayleigh * s.haze).extend(a.rayleigh_height).to_array();
@@ -665,10 +677,12 @@ impl Renderer {
                 g.sea = [sea as f32, 420.0, 1.0, 1.0];
                 // Lets the ground skip pixels that mist hides completely.
                 g.style[1][3] = f32::from(!self.variants.under && !self.variants.haze_per_pixel && !self.variants.debug_levels);
-                g.sun_x = x.as_vec3().extend(0.0).to_array();
-                g.sun_y = sun_b.cross(x).as_vec3().extend(0.0).to_array();
+                
+                g.sun_y = sun_b.cross(x).as_vec3().extend(self.landmarks.shade_range).to_array();
                 g.shade = self.landmarks.shade;
-                g.piles = self.landmarks.piles(frame.head - b.position, b.radius() + sea);
+                let (piles, end) = self.landmarks.piles(frame.head - b.position, b.radius() + sea);
+                g.piles = piles;
+                g.sun_x = x.as_vec3().extend(end).to_array();
             }
             let p = &b.palette;
             g.pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
@@ -683,6 +697,17 @@ impl Renderer {
         self.stats.patches = self.scratch_draws.len() as u32;
         if !self.scratch_draws.is_empty() {
             self.queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(&self.scratch_draws));
+            self.part_draws.clear();
+            let mut list: Vec<u32> = Vec::with_capacity(self.scratch_draws.len() * 4);
+            for kind in 0..8 {
+                let (want, q) = (if kind < 4 { Quarter::Full } else { Quarter::Coarse }, kind % 4);
+                let first = list.len() as u32;
+                list.extend(frame.draws.iter().take(MAX_DRAWS).enumerate().filter(|(_, d)| d.quarters[q] == want).map(|(i, _)| i as u32));
+                if list.len() as u32 > first {
+                    self.part_draws.push((kind, first, list.len() as u32));
+                }
+            }
+            self.queue.write_buffer(&self.parts, 0, bytemuck::cast_slice(&list));
         }
     }
 
@@ -733,6 +758,11 @@ impl Renderer {
             *grid = ((o.radius / glam::Vec3::from(o.center).length()).sqrt() * 50.0).clamp(3.0, 32.0) as u32;
             o.grid = *grid;
         }
+        if let (Some(i), true) = (frame.active, self.arriving) {
+            list.truncate(MAX_BODIES - 1);
+            self.body_grids[list.len()] = 24;
+            out[list.len()] = GpuBody { grid: 24, cover: 1.0 - frame.arrived, ..GpuBody::new(&frame.system.bodies[i], i as u32, frame.head) };
+        }
         self.queue.write_buffer(&self.bodies, 0, bytemuck::cast_slice(&out));
         let ringed = list.iter().filter(|i| frame.system.bodies[**i].rings.is_some()).count();
         (list.len() as u32, ringed as u32)
@@ -767,13 +797,17 @@ impl Renderer {
         pass.set_bind_group(0, &self.frame_bg, &[]);
         pass.set_bind_group(1, &self.view_bg, &[(i as u64 * VIEW_STRIDE) as u32]);
         if body.is_some() && !self.scratch_draws.is_empty() {
-            let n = if self.variants.skirts { self.index_counts.1 } else { self.index_counts.0 };
             pass.set_pipeline(&self.p.terrain);
             pass.set_bind_group(2, &self.terrain_bg, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-            pass.draw_indexed(0..n, 0, 0..self.scratch_draws.len() as u32);
-            s.triangles += n / 3 * self.scratch_draws.len() as u32;
-            s.draw_calls += 1;
+            pass.set_vertex_buffer(0, self.parts.slice(..));
+            for &(kind, first, end) in &self.part_draws {
+                let (start, bare, all) = self.index_ranges[kind];
+                let n = if self.variants.skirts { all } else { bare };
+                pass.draw_indexed(start..start + n, 0, first..end);
+                s.triangles += n / 3 * (end - first);
+                s.draw_calls += 1;
+            }
         }
         if body.is_some() && self.scatter_count > 0 {
             pass.set_pipeline(&self.p.tree_shade);
@@ -852,6 +886,12 @@ impl Renderer {
                 s.draw_calls += 1;
             }
         }
+        if self.arriving {
+            pass.set_pipeline(&self.p.body_over);
+            pass.draw(0..6 * 24 * 24 * 6, bodies..bodies + 1);
+            s.triangles += 6 * 24 * 24 * 2;
+            s.draw_calls += 1;
+        }
     }
 
     fn ensure_targets(&mut self, size: (u32, u32)) {
@@ -903,36 +943,48 @@ fn sea_indices() -> Vec<u16> {
         .collect()
 }
 
-/// Shared index buffer: the grid first, then the skirts.
-fn grid_indices() -> (Vec<u16>, u32) {
-    let (n, side) = (GRID as u16, SIDE as u16);
-    let mut v = Vec::new();
-    // Narrow columns keep recently used vertices in the GPU's cache.
-    for strip in (0..n).step_by(8) {
-        for j in 0..n {
-            for i in strip..strip + 8 {
-                let a = j * side + i;
-                let (b, c, d) = (a + 1, a + side, a + side + 1);
-                v.extend([a, b, d, a, d, c]);
-            }
-        }
-    }
-    let grid = v.len() as u32;
+/// Shared index buffer. Every quarter of the grid has its own range, grid first and then skirts, once with all
+/// vertices and once with every second one.
+fn grid_indices() -> (Vec<u16>, [(u32, u32, u32); 8]) {
+    let (n, half, side) = (GRID as u16, GRID as u16 / 2, SIDE as u16);
     let base = side * side;
-    for e in 0..n {
-        for (k, (a, b), flip) in [
-            (0, (e, e + 1), false),
-            (1, (n * side + e, n * side + e + 1), true),
-            (2, (e * side, (e + 1) * side), true),
-            (3, (e * side + n, (e + 1) * side + n), false),
-        ] {
-            let (sa, sb) = (base + k * side + e, base + k * side + e + 1);
-            if flip {
-                v.extend([a, b, sb, a, sb, sa]);
-            } else {
-                v.extend([a, sb, b, a, sa, sb]);
+    let mut v: Vec<u16> = Vec::new();
+    let ranges = std::array::from_fn(|kind| {
+        let step = if kind < 4 { 1 } else { 2 };
+        let (x0, y0) = ((kind as u16 % 2) * half, (kind as u16 % 4 / 2) * half);
+        let start = v.len();
+        // Narrow columns keep recently used vertices in the GPU's cache.
+        for strip in (x0..x0 + half).step_by(8) {
+            for j in (y0..y0 + half).step_by(step) {
+                for i in (strip..strip + 8).step_by(step) {
+                    let a = j * side + i;
+                    let (b, c) = (a + step as u16, a + side * step as u16);
+                    let d = c + step as u16;
+                    v.extend([a, b, d, a, d, c]);
+                }
             }
         }
-    }
-    (v, grid)
+        let bare = v.len() - start;
+        // The two outer edges: along x at the top or bottom, along y on the left or right.
+        let (low, left) = (y0 == 0, x0 == 0);
+        for (k, from, flip) in [(if low { 0 } else { 1 }, x0, !low), (if left { 2 } else { 3 }, y0, left)] {
+            let at = |e: u16| match k {
+                0 => e,
+                1 => n * side + e,
+                2 => e * side,
+                _ => e * side + n,
+            };
+            for e in (from..from + half).step_by(step) {
+                let f = e + step as u16;
+                let (a, b, sa, sb) = (at(e), at(f), base + k * side + e, base + k * side + f);
+                if flip {
+                    v.extend([a, b, sb, a, sb, sa]);
+                } else {
+                    v.extend([a, sb, b, a, sa, sb]);
+                }
+            }
+        }
+        (start as u32, bare as u32, (v.len() - start) as u32)
+    });
+    (v, ranges)
 }
