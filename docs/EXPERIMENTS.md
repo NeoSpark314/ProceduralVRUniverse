@@ -54,7 +54,7 @@ Cloud banks showed no clear cost.
 | 2027-01-01 | Haze per vertex instead of per pixel | Picture differs by 0.01 of 255 on average; speed to be measured on a headset | yes |
 | 2027-01-01 | Skirts off | 32 of 129,600 pixels change clearly: hairline gaps do exist | skirts stay on |
 | 2027-01-01 | List the trees that grow and are in view in a compute pass, then draw them indirectly | Same picture (1 of 518,400 pixels differs clearly). Worst frame, two eyes: lowland 1.31 to 1.19 million triangles, dusk 1.53 to 1.42. Haze and light once per tree instead of per vertex. GPU time to be measured | yes |
-| 2027-01-01 | Terrain `range` 4.5 to 3.6, morphing from 0.9 of a level's range instead of 0.85 | RTX 6000 Ada at 3360 x 3520 per eye: range 3.5 was 12% faster in hover, unclear elsewhere. Worst triangles, two eyes: dusk 1.45 to 1.15 million, lowland 1.20 to 1.00. Fine ledges on distant rock get smoother | yes |
+| 2027-01-01 | Terrain `range` 4.5 to 3.6, morphing from 0.9 of a level's range instead of 0.85 | RTX 6000 Ada at 3360 x 3520 per eye: range 3.5 was 12% faster in hover, unclear elsewhere. Worst triangles, two eyes: dusk 1.45 to 1.15 million, lowland 1.20 to 1.00, hover 0.96, transfer 1.06. Fine ledges on distant rock get smoother | yes |
 | 2027-01-01 | Trees borrow coarser ground where the terrain is coarse | Trees no longer vanish in patches when terrain detail drops | yes |
 
 ## Worth trying next

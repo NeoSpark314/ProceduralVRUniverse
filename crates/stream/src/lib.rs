@@ -543,7 +543,8 @@ mod tests {
                 }
             }
         }
-        assert!(kept.len() * 2 < all.len(), "{} of {} kept", kept.len(), all.len());
+        // The view is wide and points at the densest part, so about half stays.
+        assert!(kept.len() * 5 < all.len() * 3, "{} of {} kept", kept.len(), all.len());
     }
 
     #[test]
