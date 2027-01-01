@@ -16,7 +16,7 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
   bench   times CPU patch generation and patch selection
 
 routes:   lowland, ascent, descent, transfer, hover, dusk, pillars, above, orbit, all (replay only)
-variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off banks=on|off sea=on|off rocks=on|off  (comma separated)";
+variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off banks=on|off sea=on|off rocks=on|off under=on|off  (comma separated)";
 
 struct Args(Vec<(String, String)>);
 impl Args {

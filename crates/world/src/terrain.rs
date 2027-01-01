@@ -33,7 +33,9 @@ pub struct Shape {
     pub peak_density: f32,
     /// Height of free-standing table mountains.
     pub butte_height: f32,
-    pub _pad: [f32; 3],
+    /// How much colder the poles are; about 1 gives ice caps.
+    pub cold: f32,
+    pub _pad: [f32; 2],
 }
 
 /// Wavelength in metres of every octave, on a planet with `scale` 1.
@@ -178,7 +180,7 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sam
     let wob = oct[8].sample(p);
     Sample {
         height: h,
-        temperature: (1.12 - up.y * up.y * 1.05 - cool + wob.y * 0.06).clamp(0.0, 1.0),
+        temperature: (1.12 - up.y * up.y * s.cold - cool + wob.y * 0.06).clamp(0.0, 1.0),
         moisture: (0.5 + wob.x * 0.9 + 0.15 * (1.0 - land)).clamp(0.0, 1.0),
         mesa: terraced,
     }

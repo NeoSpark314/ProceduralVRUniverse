@@ -340,7 +340,7 @@ fn plate(out: &mut Vec<PartVertex>, base: Vec3, hub: Vec3, size: f32) {
         let (a, b) = (ring(k, size, size * 0.14), ring(k + 1, size, size * 0.14));
         let n = (up + ((a + b) * 0.5 - hub).normalize() * -0.15).normalize();
         tri([hub, b, a], n, [0.0, 1.0, 1.0], Part::Plate);
-        let low = base.lerp(hub, 0.35);
+        let low = base.lerp(hub, 0.02);
         let side = ((a + b) * 0.5 - hub).normalize();
         tri([low, a, b], (side * 0.5 - up * 0.8).normalize(), [0.0, 1.0, 1.0], Part::Stalk);
     }
@@ -418,25 +418,31 @@ pub fn place(b: &Body) -> Vec<Landmark> {
         let mid = fibonacci(i, n);
         let east = mid.any_orthonormal_vector();
         let north = mid.cross(east);
-        let (jx, jy, turn, count) = (r.range(-0.25, 0.25), r.range(-0.25, 0.25), r.f() * std::f64::consts::TAU, 2 + r.u64() % 4);
+        let (jx, jy, turn, count) = (r.range(-0.25, 0.25), r.range(-0.25, 0.25), r.f() * std::f64::consts::TAU, 3 + r.u64() % 3);
         let at = (mid + (east * jx + north * jy) * (42_000.0 / b.radius())).normalize();
-        let leader = r.range(6_000.0, 8_200.0);
+        let leader = r.range(6_000.0, 8_000.0);
+        // More than half of the sites stay empty, so groups stand alone in wide gaps.
+        let empty = r.f() < 0.55;
         for k in 0..count {
-            let (model, height, dist) = if k == 0 {
+            let (model, height, mut dist) = if k == 0 {
                 (4 * (r.u64() % 4) as u32, leader, 0.0)
             } else {
                 let m = [1u32, 2, 1, 2][(k as usize - 1) % 4] + 4 * (r.u64() % 4) as u32;
                 let h = if m % 4 == 1 { r.range(0.5, 0.82) } else { r.range(0.36, 0.52) };
-                (m, leader * h, r.range(0.42, 1.15) * leader)
+                (m, leader * h, r.range(0.24, 0.40) * leader)
             };
-            let a = turn + k as f64 * 1.9 + r.range(-0.3, 0.3);
+            // The last one of a big group is an outpost.
+            if k > 2 && k == count - 1 {
+                dist = r.range(0.9, 1.25) * leader;
+            }
+            let a = turn + 1.2 + k as f64 * 1.7 + r.range(-0.3, 0.3);
             let (x, y) = (at.any_orthonormal_vector(), at.cross(at.any_orthonormal_vector()));
             let dir = (at * b.radius() + (x * a.cos() + y * a.sin()) * dist).normalize();
             let l = turn + r.range(-0.9, 0.9);
             let lean = (x * l.cos() + y * l.sin()).reject_from(dir).normalize();
             let ground = b.ground(dir);
             // Rocks whose ground rises out of the clouds would look too short.
-            if ground < sea {
+            if ground < sea && !empty {
                 out.push(Landmark { dir, foot: ground.min(sea - 900.0) - 250.0, lean, height, model, leader: k == 0 });
             }
         }
@@ -522,6 +528,6 @@ mod tests {
         let (x, y) = (place(b), place(b));
         assert!(x.len() > 100, "{}", x.len());
         assert!(x.iter().zip(&y).all(|(p, q)| p.dir == q.dir));
-        assert!(x.iter().filter(|l| l.leader).count() > 30);
+        assert!(x.iter().filter(|l| l.leader).count() > 60);
     }
 }

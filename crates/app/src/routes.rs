@@ -83,11 +83,12 @@ fn viewpoint(sys: &System, dusk: bool) -> View {
         }
         let near: Vec<_> = rocks.iter().enumerate().filter(|(i, l)| *i != at && l.dir.dot(lead.dir) > 0.97).map(|(_, l)| l).collect();
         let sun_flat = sun.reject_from(lead.dir).normalize();
-        for k in 0..24 {
-            let turn = k as f64 / 24.0 * std::f64::consts::TAU;
+        for k in 0..288 {
+            let (turn, far) = ((k / 4) as f64 / 72.0, 1.0 + (k % 4) as f64 * 0.14);
+            let turn = turn * std::f64::consts::TAU;
             let (x, y) = (lead.lean, lead.dir.cross(lead.lean));
             let out = x * turn.cos() + y * turn.sin();
-            let up = (lead.dir * r + out * lead.height * 1.15).normalize();
+            let up = (lead.dir * r + out * lead.height * far).normalize();
             let flat = (lead.dir - up * lead.dir.dot(up)).normalize();
             let side = flat.cross(up);
             let light = flat.dot(sun_flat);
@@ -96,13 +97,17 @@ fn viewpoint(sys: &System, dusk: bool) -> View {
                 let to = (l.dir - up) * r;
                 let (d, across) = (to.dot(flat), to.dot(side));
                 let gap = d.hypot(across);
-                if gap < l.height * 0.7 {
-                    score -= 5.0;
+                // A dark one close by at the edge of the picture gives the scale.
+                let free = gap - l.height * 0.19;
+                if free < 350.0 {
+                    score -= 20.0;
+                } else if free < 1_800.0 && d > 0.0 && (0.62..1.05).contains(&(across / d).abs()) {
+                    score += 9.0;
                 }
                 if d > 0.0 && d < lead.height * 5.0 {
                     let a = (across / d).abs();
                     // Beside the leader is good, in front of it is not.
-                    score += if (0.25..0.75).contains(&a) { 1.6 } else { 0.0 } - if a < 0.25 && d < lead.height * 1.3 { 2.0 } else { 0.0 };
+                    score += if (0.25..0.75).contains(&a) { 1.6 } else { 0.0 } - if a < 0.22 && d < lead.height * far * 0.85 { 9.0 } else { 0.0 };
                 }
             }
             score += (sea_cover(home, up).min(0.7) + sea_cover(home, lead.dir).min(0.7)) as f64 * 6.0;

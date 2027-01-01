@@ -49,11 +49,13 @@ pub struct Variants {
     pub sea: bool,
     /// Giant rocks, their plants and waterfalls.
     pub rocks: bool,
+    /// Draw ground that a closed cloud sea hides.
+    pub under: bool,
     pub debug_levels: bool,
 }
 impl Default for Variants {
     fn default() -> Self {
-        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, banks: true, sea: true, rocks: true, debug_levels: false }
+        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, banks: true, sea: true, rocks: true, under: false, debug_levels: false }
     }
 }
 impl Variants {
@@ -74,6 +76,8 @@ impl Variants {
                 "banks=off" => self.banks = false,
                 "sea=on" => self.sea = true,
                 "sea=off" => self.sea = false,
+                "under=on" => self.under = true,
+                "under=off" => self.under = false,
                 "rocks=on" => self.rocks = true,
                 "rocks=off" => self.rocks = false,
                 "levels=on" => self.debug_levels = true,

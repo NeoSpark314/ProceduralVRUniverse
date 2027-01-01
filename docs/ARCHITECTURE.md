@@ -67,6 +67,5 @@ When two goals conflict, the lower number wins.
 - Clouds are a single curved layer. You pass through mist, not volume.
 - Planets do not turn or move along their orbits yet.
 - Only giant rocks cast shadows, not mountains or trees.
-- Trees and terrain are still drawn below a closed cloud sea, where nobody sees them.
 - There is no cockpit, which matters for comfort in VR.
 - Shaders compile at start-up, so the first load takes a moment.

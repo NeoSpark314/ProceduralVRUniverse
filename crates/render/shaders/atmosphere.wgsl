@@ -39,7 +39,7 @@ struct March { light: vec3f, through: vec3f }
 // Thick air turns cream instead of pale blue where the style asks for it.
 fn painted(m: March) -> vec3f {
     let thick = 1.0 - dot(m.through, vec3f(1.0 / 3.0));
-    return m.light * mix(vec3f(1.0), vec3f(1.72, 1.24, 0.74), smoothstep(0.35, 0.95, thick) * g.sea.w);
+    return m.light * mix(vec3f(1.0), vec3f(1.85, 1.30, 0.80), smoothstep(0.10, 0.70, thick) * g.sea.w);
 }
 fn step_air(m: March, alt: f32, mu: f32, dir2: vec3f, t0: f32, t1: f32) -> March {
     // dir2: view direction in (towards sun, up, side) axes. Planet centre below the head.

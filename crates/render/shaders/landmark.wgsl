@@ -51,7 +51,7 @@ fn rock_shadow_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u
 
 // Cloud piles up softly against whatever stands in it.
 fn wade(c: vec3f, h: f32, up: vec3f, n: f32, shade: f32) -> vec3f {
-    let k = exp(-max(h - g.sea.x - 60.0 + (n - 0.5) * 420.0, 0.0) / 170.0) * smoothstep(0.42, 0.55, sea_cover(up));
+    let k = exp(-max(h - g.sea.x - 60.0 + (n - 0.5) * 520.0, 0.0) / 260.0) * smoothstep(0.42, 0.55, sea_cover(up));
     let mu = dot(up, g.sun.xyz);
     let mist = sun_light(g.sea.x, mu) * SUN_POWER * 0.13 * CLOUD_TINT * mix(0.12, 1.0, shade) + skylight(mu) * 0.62;
     return mix(c, mist, k * 0.95 * g.sea.z);
@@ -89,8 +89,8 @@ fn rock_fs(i: RockV) -> @location(0) vec4f {
     let shade = landmark_shadow(i.rel + N * 25.0);
     let lit = i.light * shade * max(dot(N, sun), 0.0);
     // Light thrown back by the bright clouds below.
-    let bounce = mist_color(up) * (0.5 - 0.5 * dot(N, up)) * (0.16 + 0.55 * (1.0 - smoothstep(0.3, 0.62, i.open))) * g.sea.z;
-    var c = albedo * (lit * SUN_POWER * 0.32 + skylight(mu) * i.open * mix(1.0, 0.45, deep) * mix(vec3f(1.0), vec3f(0.30) / albedo, 0.45 + 0.35 * deep) + bounce * i.open + vec3f(0.002, 0.010, 0.016) * deep);
+    let bounce = mist_color(up) * (0.5 - 0.5 * dot(N, up)) * (0.10 + 0.9 * smoothstep(0.16, 0.34, i.open) * (1.0 - smoothstep(0.34, 0.62, i.open))) * g.sea.z;
+    var c = albedo * (lit * SUN_POWER * 0.32 + skylight(mu) * i.open * mix(0.62, 0.40, deep) * mix(vec3f(1.0), vec3f(0.20, 0.27, 0.28) / albedo, 0.85) + bounce * i.open + vec3f(0.002, 0.010, 0.016) * deep);
     c = wade(c, i.sheet.z, up, textureSample(t_tile, rep, vec2f(i.sheet.x * 4.0, i.sheet.y / 1500.0 + 0.3)).x, shade);
     return vec4f(finish_color(c * i.haze.a + i.haze.rgb), 1.0);
 }
@@ -129,10 +129,10 @@ fn plant_fs(i: PartV) -> @location(0) vec4f {
         let V = normalize(-i.rel);
         let fresnel = pow(1.0 - clamp(dot(V, i.up), 0.0, 1.0), 4.0);
         let water = vec3f(0.05, 0.42, 0.34) * (0.35 + i.open * 2.0) * (0.7 + 0.6 * smoothstep(0.4, 0.7, ripple)) + mist_color(i.up) * fresnel * i.open * 0.9;
-        let stone = g.pal[3].rgb * (skylight(mu) * 1.6 * i.open + i.light * SUN_POWER * 0.32 * max(dot(N, sun), 0.0));
+        let stone = mix(g.pal[3].rgb, vec3f(0.2, 0.24, 0.25), 0.6) * (skylight(mu) * 2.6 * i.open + i.light * SUN_POWER * 0.32 * max(dot(N, sun), 0.0));
         c = select(stone, water + i.light * vec3f(0.05, 0.42, 0.34) * 2.0, i.part == 3u);
     }
-    return vec4f(finish_color(wade(c, i.h, i.up, 0.5, 1.0) * i.haze.a + i.haze.rgb), 1.0);
+    return vec4f(finish_color(select(wade(c, i.h, i.up, 0.5, 1.0), c, i.part >= 3u) * i.haze.a + i.haze.rgb), 1.0);
 }
 @fragment
 fn falls_fs(i: PartV) -> @location(0) vec4f {

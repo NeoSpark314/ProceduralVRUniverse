@@ -167,8 +167,8 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
     let (palette, land_bias, mesa, clouds, rayleigh, mie) = match look {
         Look::Pillars => (
             Palette {
-                lush: c(0.150, 0.230, 0.080),
-                dry: c(0.330, 0.300, 0.130),
+                lush: c(0.085, 0.210, 0.105),
+                dry: c(0.240, 0.270, 0.125),
                 rock: c(0.700, 0.320, 0.245),
                 strata: c(0.440, 0.150, 0.135),
                 sand: c(0.640, 0.470, 0.330),
@@ -253,7 +253,8 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             peak_height: 9000.0,
             peak_density: if matches!(look, Look::Pillars) { 0.0 } else { 1.0 },
             butte_height: 620.0,
-            _pad: [0.0; 3],
+            cold: if matches!(look, Look::Pillars) { 0.5 } else { 1.05 },
+            _pad: [0.0; 2],
         },
         atmosphere: Atmosphere {
             rayleigh,
@@ -291,7 +292,8 @@ fn giant(r: &mut Rng, name: &str, position: DVec3, radius: f64, rings: Option<(f
             peak_height: 0.0,
             peak_density: 0.0,
             butte_height: 0.0,
-            _pad: [0.0; 3],
+            cold: 1.05,
+            _pad: [0.0; 2],
         },
         atmosphere: Atmosphere {
             rayleigh: Vec3::new(4e-7, 7e-7, 1.2e-6),

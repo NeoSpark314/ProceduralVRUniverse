@@ -124,6 +124,7 @@ pub struct DrawPatch {
     pub fade: f32,
     pub distance: f32,
     pub min_h: f32,
+    pub max_h: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -397,6 +398,7 @@ impl Streamer {
             fade,
             distance: dist as f32,
             min_h: n.min_h,
+            max_h: n.max_h,
         }
     }
 

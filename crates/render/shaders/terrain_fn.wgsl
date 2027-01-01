@@ -3,7 +3,7 @@ struct Shape {
     radius: f32, land_bias: f32, mountain_height: f32, hill_height: f32,
     mesa_step: f32, mesa_amount: f32, canyon_depth: f32, warp: f32,
     kind: u32, scale: f32, peak_height: f32, peak_density: f32,
-    butte_height: f32, pad0: f32, pad1: f32, pad2: f32,
+    butte_height: f32, cold: f32, pad1: f32, pad2: f32,
 }
 const OCTAVES: u32 = 24u;
 struct Sample { height: f32, temperature: f32, moisture: f32, mesa: f32 }
@@ -92,6 +92,6 @@ fn terrain(s: Shape, first: u32, o: vec3f, up: vec3f, detail: u32) -> Sample {
 
     let cool = max(h, 0.0) / 9500.0;
     let wob = oct_sample(first + 8u, p);
-    return Sample(h, clamp(1.12 - up.y * up.y * 1.05 - cool + wob.y * 0.06, 0.0, 1.0),
+    return Sample(h, clamp(1.12 - up.y * up.y * s.cold - cool + wob.y * 0.06, 0.0, 1.0),
         clamp(0.5 + wob.x * 0.9 + 0.15 * (1.0 - land), 0.0, 1.0), terraced);
 }

@@ -73,7 +73,9 @@ fn landmark_shadow(rel: vec3f) -> f32 {
         let q = (p.xy + m.yz) * m.x;
         if (max(abs(q.x), abs(q.y)) < 0.97) {
             let z = 0.5 + (p.z + m.w) / (2.0 * SHADE_DEPTH) + 0.0017 / (m.x * SHADE_DEPTH);
-            return textureSampleCompareLevel(t_shade, cmp, vec2f(q.x, -q.y) * 0.5 + 0.5, i, z);
+            let lit = textureSampleCompareLevel(t_shade, cmp, vec2f(q.x, -q.y) * 0.5 + 0.5, i, z);
+            // Shadows dissolve where the sun only grazes the planet.
+            return mix(1.0, lit, smoothstep(0.0, 0.06, dot(normalize(rel - g.planet.xyz), g.sun.xyz)));
         }
     }
     return out;
@@ -89,7 +91,7 @@ fn mist_color(radial: vec3f) -> vec3f {
 // their colour, while the horizon still fades.
 fn clear_air(dir: vec3f, dist: f32) -> vec4f {
     let level = 1.0 - smoothstep(0.08, 0.45, -dot(dir, g.up.xyz));
-    return air(dir, dist * mix(1.0, mix(0.42, 1.0, smoothstep(15000.0, 90000.0, dist) * level), g.sea.z));
+    return air(dir, dist * mix(1.0, mix(0.28, 1.0, smoothstep(12000.0, 90000.0, dist) * level), g.sea.z));
 }
 // Haze and the cloud sea's mist between the head and a point at a height.
 fn veil(rel: vec3f, height: f32) -> vec4f {
@@ -99,7 +101,7 @@ fn veil(rel: vec3f, height: f32) -> vec4f {
         let hi = max(height, g.up.w) + 15.0; let lo = min(height, g.up.w) - 15.0;
         let inside = max(min(hi, g.sea.x) - max(lo, g.sea.x - 700.0), 0.0) / (hi - lo);
         let radial = normalize(rel - g.planet.xyz);
-        let m = exp(-inside * dist / 380.0 * smoothstep(0.42, 0.55, sea_cover(radial)));
+        let m = exp(-inside * dist / 380.0 * smoothstep(0.465, 0.56, sea_cover(radial)));
         a = vec4f(a.rgb + mist_color(radial) * (1.0 - m) * a.a, a.a * m);
     }
     return a;

@@ -56,11 +56,13 @@ Cloud banks showed no clear cost.
 | 2027-01-01 | List the trees that grow and are in view in a compute pass, then draw them indirectly | Same picture (1 of 518,400 pixels differs clearly). Worst frame, two eyes: lowland 1.31 to 1.19 million triangles, dusk 1.53 to 1.42. Haze and light once per tree instead of per vertex. GPU time to be measured | yes |
 | 2027-01-01 | Terrain `range` 4.5 to 3.6, morphing from 0.9 of a level's range instead of 0.85 | RTX 6000 Ada at 3360 x 3520 per eye: range 3.5 was 12% faster in hover, unclear elsewhere. Worst triangles, two eyes: dusk 1.45 to 1.15 million, lowland 1.20 to 1.00, hover 0.96, transfer 1.06. Fine ledges on distant rock get smoother | yes |
 | 2027-01-01 | Trees borrow coarser ground where the terrain is coarse | Trees no longer vanish in patches when terrain detail drops | yes |
-| 2027-01-01 | "Cloud pillars": giant rocks, cloud sea, cached rock shadows | Worst triangles, two eyes, 50 frames, software run: lowland 1.20 million (tree range cut from 1900 to 1750 m, sea disc from 128 x 96 to 112 x 64 to stay within 1.2), transfer about 1.11, pillars 0.49, cave 0.53. GPU time to be measured with `sea=off` and `rocks=off` | yes |
+| 2027-01-01 | "Cloud pillars": giant rocks, cloud sea, cached rock shadows | Worst triangles, two eyes, 50 frames, software run: lowland 1.20 million (tree range cut from 1900 to 1750 m, sea disc from 128 x 96 to 112 x 64 to stay within 1.2), transfer about 1.11, pillars 0.49, cave 0.53. RTX 6000 Ada at 3360 x 3520 per eye, median: hover 1.66 ms, pillars 1.71, above 2.01, cave 1.57, lowland 1.40. Without the sea 39 to 42% less in hover, pillars and above, 11% less in lowland. Cost of the rocks is within the noise | yes |
+| 2027-01-01 | Skip ground and trees whose lines of sight enter a closed cloud sea (`under=on` draws them) | Six views identical to the last pixel. Hover 0.54 to 0.36 million triangles; software frame time 109 to 63 ms, which includes the next row. GPU to be measured | yes |
+| 2027-01-01 | Cloud sea reads one texture projection where one is enough, and only the scales in use | Same look. GPU to be measured | yes |
 
 ## Worth trying next
 
-- Skip terrain and trees hidden under the closed cloud sea.
+- Draw the closed part of the cloud sea before the terrain, so depth testing rejects what it hides.
 - Patches of 16 or 64 quads per side.
 - A smaller `range` in `stream::Config`: fewer triangles, until neighbouring levels start to show.
 - 16-bit maths in fragment shaders (`shader-f16`).

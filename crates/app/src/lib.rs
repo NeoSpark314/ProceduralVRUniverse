@@ -6,9 +6,9 @@ pub mod telemetry;
 use glam::{DQuat, DVec3, Quat, Vec3};
 use pilot::{Input, Pilot};
 use pvu_render::{Eye, EyeView, Frame, Renderer, Variants};
-use pvu_stream::{Config, Streamer};
+use pvu_stream::{Config, DrawPatch, Streamer};
 use pvu_world::style::Style;
-use pvu_world::system::{Kind, System};
+use pvu_world::system::{sea_cover, Body, Kind, System};
 use routes::Route;
 use telemetry::{Sample, Telemetry};
 use web_time::Instant;
@@ -66,6 +66,31 @@ pub struct Engine {
     settings: Settings,
     time: f64,
     last_head: Option<DVec3>,
+}
+
+/// Is a patch of ground out of sight below the cloud sea? Follows the lines of sight to nine points of
+/// the patch and asks whether the sea is closed where they enter it. Cover changes over tens of
+/// kilometres, so this is enough for patches that are small against that.
+fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
+    let Some(sea) = b.sea else { return false };
+    let (r, size) = (b.radius(), d.frame.half * b.radius() * 2.0);
+    let above = cam.length() - r - sea;
+    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 700.0 {
+        return false;
+    }
+    (0..9).all(|k| {
+        let to = d.frame.dir_at((k % 3) as f64 * 0.5, (k / 3) as f64 * 0.5) * (r + d.max_h.max(0.0) as f64) - cam;
+        let (len, ray) = (to.length(), to.normalize());
+        // Where the line of sight goes below the top of the sea.
+        let (half, c) = (cam.dot(ray), cam.length_squared() - (r + sea).powi(2));
+        let root = half * half - c;
+        if root <= 0.0 {
+            return false;
+        }
+        let enter = -half - root.sqrt();
+        // The sea fades out right in front of the head.
+        enter > 900.0 && enter < len && sea_cover(b, (cam + ray * enter).normalize()) > 0.64
+    })
 }
 
 impl Engine {
@@ -142,6 +167,12 @@ impl Engine {
             s.set_paused(!self.renderer.can_generate());
             let planes: [_; 2] = [0, 1].map(|k| views[k.min(views.len() - 1)].planes());
             s.update(head - self.system.bodies[*i].position, velocity, self.time, &planes[..views.len()]);
+            let body = &self.system.bodies[*i];
+            if self.renderer.variants.sea && !self.renderer.variants.under {
+                let cam = head - body.position;
+                s.draws.retain(|d| !hidden_by_sea(body, cam, d));
+                s.scatter.retain(|d| !hidden_by_sea(body, cam, d));
+            }
         }
         let t1 = Instant::now();
 
