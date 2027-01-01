@@ -219,11 +219,11 @@ impl Engine {
         let head = self.last_head.expect("hold needs a frame before it");
         let poses: Vec<EyePose> = eyes.iter().map(|e| e.1).collect();
         let views = eye_views(head, position, rotation, &poses);
-        let (active, draws, scatter) = match &self.streamer {
-            Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..]),
-            None => (None, &[][..], &[][..]),
+        let (active, draws, scatter, groves) = match &self.streamer {
+            Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..], &s.groves[..]),
+            None => (None, &[][..], &[][..], &[][..]),
         };
-        let frame = Frame { head, time: self.time + dt, system: &self.system, active, draws, scatter, requests: &[], style: &self.style };
+        let frame = Frame { head, time: self.time + dt, system: &self.system, active, draws, scatter, groves, requests: &[], style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
     }
