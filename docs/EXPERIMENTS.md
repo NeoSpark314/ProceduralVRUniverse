@@ -21,7 +21,7 @@ Budgets are for a Quest 3: 8.5 ms of GPU time, 3 ms of main-thread CPU, 1.2 mill
 | Patch selection, CPU | 0.23 ms average, 0.30 ms worst | native, desktop CPU, 432 patches drawn |
 | Patch generation, CPU reference | 1.8 ms per patch | the GPU version is the default |
 | GPU against CPU terrain | see `pvu-lab parity` | the test allows 0.25 m and 3 degrees |
-| Frame time on real hardware | not measured | only a software renderer was available |
+| Frame time on a Quest 3 | not measured | |
 
 ## After "Painted monuments", 2027-01-01
 
@@ -38,6 +38,13 @@ Two eyes, worst frame of each flight on the default system (seed 39), 150 frames
 
 CPU patch generation rose from 1.8 to 2.3 ms because of the lone peaks. These flights differ from the baseline's, so the two
 tables do not compare directly. Cloud banks (`banks=off`) have not been timed on real hardware.
+
+## First run on a real graphics card, 2027-01-01
+
+NVIDIA RTX 6000 Ada, native, 1680 x 1760 per eye, commit a0b80fa. All stages, both eyes: median 0.52 to 0.63 ms, 95th percentile
+0.66 to 0.92 ms. The card idled at about a third of its clock, and medians moved by up to 20% between runs, so these
+times say little about a Quest 3. Without trees the lowland 95th percentile fell by 17%. Haze per pixel raised it by 10%.
+Cloud banks showed no clear cost.
 
 ## Log
 

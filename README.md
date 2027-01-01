@@ -3,8 +3,8 @@
 A procedural universe you fly through in VR, from the ground to another planet, without a cut.
 Written in Rust on WebGPU. It runs in the browser, and natively for testing and measuring.
 
-**State:** baseline. It runs in Chrome's WebGPU and natively on a software renderer. It has not been tried on a
-real graphics card or a headset yet, so every speed on real hardware is still to be measured.
+**State:** baseline. It runs natively on a desktop graphics card and in Chrome's WebGPU. It has not been tried on a
+headset yet, so its speed on a Quest 3 is still to be measured.
 
 ## Run it
 

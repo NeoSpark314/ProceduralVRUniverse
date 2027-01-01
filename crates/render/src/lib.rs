@@ -139,10 +139,18 @@ enum MapState {
     Done,
 }
 
+struct TimingSlot {
+    buf: wgpu::Buffer,
+    state: Arc<Mutex<MapState>>,
+    /// Which stages ran in that frame; the others would repeat an old time.
+    ran: [bool; 4],
+    frame: u64,
+}
+
 struct Timing {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
-    ring: Vec<(wgpu::Buffer, Arc<Mutex<MapState>>)>,
+    ring: Vec<TimingSlot>,
     period: f32,
 }
 
@@ -193,7 +201,7 @@ pub struct Renderer {
     readbacks: Vec<Readback>,
     completed: Vec<(u32, f32, f32)>,
     timing: Option<Timing>,
-    gpu_ms: [f32; 4],
+    gpu_ms: Vec<[f32; 4]>,
     active: Option<usize>,
     frame_no: u64,
     cloud_altitude: f32,
@@ -297,8 +305,13 @@ impl Renderer {
         let timing = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timing {
             set: device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 8 }),
             resolve: gpu::buffer(device, "timestamps", 256, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
-            ring: (0..4)
-                .map(|_| (gpu::buffer(device, "timestamps readback", 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST), Arc::new(Mutex::new(MapState::Idle))))
+            ring: (0..8)
+                .map(|_| TimingSlot {
+                    buf: gpu::buffer(device, "timestamps readback", 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+                    state: Arc::new(Mutex::new(MapState::Idle)),
+                    ran: [false; 4],
+                    frame: 0,
+                })
                 .collect(),
             period: queue.get_timestamp_period(),
         });
@@ -340,7 +353,7 @@ impl Renderer {
             readbacks,
             completed: Vec::with_capacity(64),
             timing,
-            gpu_ms: [0.0; 4],
+            gpu_ms: Vec::with_capacity(16),
             active: None,
             frame_no: 0,
             cloud_altitude: 4200.0,
@@ -392,24 +405,26 @@ impl Renderer {
         !self.variants.gpu_generation || self.readbacks.iter().any(|r| r.slots.is_empty())
     }
 
-    /// Milliseconds per stage of a recent frame, if the device can measure them.
-    pub fn gpu_times(&mut self) -> Option<[f32; 4]> {
-        let t = self.timing.as_ref()?;
-        for (buf, state) in &t.ring {
-            let mut st = state.lock().unwrap();
-            if *st == MapState::Done {
-                {
-                    let data = buf.slice(..).get_mapped_range().expect("mapped");
-                    let q: &[u64] = bytemuck::cast_slice(&data);
-                    for i in 0..4 {
-                        self.gpu_ms[i] = q[i * 2 + 1].saturating_sub(q[i * 2]) as f32 * t.period / 1e6;
-                    }
-                }
-                buf.unmap();
-                *st = MapState::Idle;
+    /// Milliseconds per stage of the frames that finished since the last call, each once and in order.
+    /// Empty when the device cannot measure them. With `wait`, no frame is skipped.
+    pub fn gpu_times(&mut self, wait: bool) -> &[[f32; 4]] {
+        self.gpu_ms.clear();
+        let Some(t) = &self.timing else { return &self.gpu_ms };
+        let full = t.ring.iter().all(|s| *s.state.lock().unwrap() != MapState::Idle);
+        let _ = self.device.poll(if wait && full { wgpu::PollType::wait_indefinitely() } else { wgpu::PollType::Poll });
+        let mut done: Vec<&TimingSlot> = t.ring.iter().filter(|s| *s.state.lock().unwrap() == MapState::Done).collect();
+        done.sort_unstable_by_key(|s| s.frame);
+        for s in done {
+            {
+                let data = s.buf.slice(..).get_mapped_range().expect("mapped");
+                let q: &[u64] = bytemuck::cast_slice(&data);
+                let ms = |i: usize| if s.ran[i] { q[i * 2 + 1].saturating_sub(q[i * 2]) as f32 * t.period / 1e6 } else { 0.0 };
+                self.gpu_ms.push([ms(0), ms(1), ms(2), ms(3)]);
             }
+            s.buf.unmap();
+            *s.state.lock().unwrap() = MapState::Idle;
         }
-        Some(self.gpu_ms)
+        &self.gpu_ms
     }
 
     pub fn render(&mut self, frame: &Frame, size: (u32, u32), eyes: &[Eye]) {
@@ -469,7 +484,7 @@ impl Renderer {
         if let Some(i) = counted {
             enc.copy_buffer_to_buffer(&self.tree_args, 0, &self.tree_counts[i].0, 0, 16);
         }
-        let stamps = self.resolve_timing(&mut enc);
+        let stamps = self.resolve_timing(&mut enc, [pending.is_some(), body.is_some(), true, eyes.len() > 1]);
         self.queue.submit([enc.finish()]);
         if let Some(i) = pending {
             map(&self.readbacks[i].buf, &self.readbacks[i].state);
@@ -478,7 +493,7 @@ impl Renderer {
             map(&self.tree_counts[i].0, &self.tree_counts[i].1);
         }
         if let (Some(i), Some(t)) = (stamps, &self.timing) {
-            map(&t.ring[i].0, &t.ring[i].1);
+            map(&t.ring[i].buf, &t.ring[i].state);
         }
     }
 
@@ -490,11 +505,12 @@ impl Renderer {
         })
     }
 
-    fn resolve_timing(&self, enc: &mut wgpu::CommandEncoder) -> Option<usize> {
-        let t = self.timing.as_ref()?;
-        let i = t.ring.iter().position(|(_, s)| *s.lock().unwrap() == MapState::Idle)?;
+    fn resolve_timing(&mut self, enc: &mut wgpu::CommandEncoder, ran: [bool; 4]) -> Option<usize> {
+        let t = self.timing.as_mut()?;
+        let i = t.ring.iter().position(|s| *s.state.lock().unwrap() == MapState::Idle)?;
+        (t.ring[i].ran, t.ring[i].frame) = (ran, self.frame_no);
         enc.resolve_query_set(&t.set, 0..8, &t.resolve, 0);
-        enc.copy_buffer_to_buffer(&t.resolve, 0, &t.ring[i].0, 0, 64);
+        enc.copy_buffer_to_buffer(&t.resolve, 0, &t.ring[i].buf, 0, 64);
         Some(i)
     }
 

@@ -147,7 +147,7 @@ impl App {
         let mut s = format!("{name}  {} up  {}/s", km(alt), km(speed));
         if let Some(t) = self.engine.telemetry.last() {
             s += &format!("\ncpu {:.1} + {:.1} ms  patches {}  tris {}k  new {}  late {}", t.stream, t.encode, t.patches, t.triangles / 1000, t.generated, t.late);
-            if let Some(g) = t.gpu {
+            if let Some(g) = self.engine.telemetry.last_gpu() {
                 s += &format!("\ngpu {:.1} ms  (gen {:.1}  air {:.1}  eyes {:.1} {:.1})", g.iter().sum::<f32>(), g[0], g[1], g[2], g[3]);
             }
         }

@@ -8,7 +8,6 @@ pub struct Sample {
     pub stream: f32,
     /// CPU: uploads and command recording, ms.
     pub encode: f32,
-    pub gpu: Option<[f32; 4]>,
     pub patches: u32,
     pub triangles: u32,
     pub draw_calls: u32,
@@ -22,12 +21,15 @@ pub struct Telemetry {
     samples: Vec<Sample>,
     next: usize,
     total: u64,
+    /// GPU time per stage. These arrive some frames late, so they are kept apart.
+    gpu: Vec<[f32; 4]>,
 }
 const KEEP: usize = 8192;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Spread {
     pub median: f32,
+    pub p95: f32,
     pub p99: f32,
     pub max: f32,
 }
@@ -37,7 +39,7 @@ fn spread(mut v: Vec<f32>) -> Spread {
     }
     v.sort_unstable_by(f32::total_cmp);
     let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
-    Spread { median: at(0.5), p99: at(0.99), max: at(1.0) }
+    Spread { median: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1.0) }
 }
 
 impl Telemetry {
@@ -49,6 +51,19 @@ impl Telemetry {
         }
         self.next = (self.next + 1) % KEEP;
         self.total += 1;
+    }
+    pub fn push_gpu(&mut self, times: &[[f32; 4]]) {
+        if self.gpu.len() + times.len() > KEEP {
+            self.gpu.drain(..KEEP / 2);
+        }
+        self.gpu.extend_from_slice(times);
+    }
+    pub fn last_gpu(&self) -> Option<&[f32; 4]> {
+        self.gpu.last()
+    }
+    /// All stages of one frame together.
+    pub fn gpu_total(&self) -> Spread {
+        spread(self.gpu.iter().map(|g| g.iter().sum()).collect())
     }
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -63,14 +78,15 @@ impl Telemetry {
     /// One JSON object, for the experiment log and for comparisons between runs.
     pub fn json(&self, label: &str) -> String {
         let mut out = format!("{{\"label\":\"{label}\",\"frames\":{}", self.samples.len());
-        let mut add = |k: &str, s: Spread| out += &format!(",\"{k}\":{{\"median\":{:.3},\"p99\":{:.3},\"max\":{:.3}}}", s.median, s.p99, s.max);
+        let mut add = |k: &str, s: Spread| out += &format!(",\"{k}\":{{\"median\":{:.3},\"p95\":{:.3},\"p99\":{:.3},\"max\":{:.3}}}", s.median, s.p95, s.p99, s.max);
         add("frame_ms", self.spread(|s| s.dt));
         add("stream_ms", self.spread(|s| s.stream));
         add("encode_ms", self.spread(|s| s.encode));
-        if self.samples.iter().any(|s| s.gpu.is_some()) {
+        if !self.gpu.is_empty() {
             for (i, name) in pvu_render::STAGES.iter().enumerate() {
-                add(&format!("gpu_{}_ms", name.replace(' ', "_")), self.spread(|s| s.gpu.map_or(0.0, |g| g[i])));
+                add(&format!("gpu_{}_ms", name.replace(' ', "_")), spread(self.gpu.iter().map(|g| g[i]).collect()));
             }
+            add("gpu_total_ms", self.gpu_total());
         }
         add("patches", self.spread(|s| s.patches as f32));
         add("triangles", self.spread(|s| s.triangles as f32));
@@ -78,6 +94,6 @@ impl Telemetry {
         add("generated", self.spread(|s| s.generated as f32));
         add("late", self.spread(|s| s.late as f32));
         add("resident", self.spread(|s| s.resident as f32));
-        out + "}"
+        out + &format!(",\"gpu_frames\":{}}}", self.gpu.len())
     }
 }

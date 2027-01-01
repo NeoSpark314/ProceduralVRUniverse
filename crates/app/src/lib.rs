@@ -130,8 +130,13 @@ impl Engine {
             }
             self.streamer = active.map(|i| (i, Streamer::new(self.settings.stream, self.system.bodies[i].radius(), 0.3)));
         }
+        // Waiting for the GPU happens in repeatable replays only, so it does not count.
+        let mut waited = 0.0;
         if let Some((i, s)) = &mut self.streamer {
-            for (slot, lo, hi) in self.renderer.poll_completed(self.settings.deterministic) {
+            let w = Instant::now();
+            let completed = self.renderer.poll_completed(self.settings.deterministic);
+            waited = w.elapsed().as_secs_f32() * 1e3;
+            for (slot, lo, hi) in completed {
                 s.complete(slot, lo, hi);
             }
             s.set_paused(!self.renderer.can_generate());
@@ -150,11 +155,11 @@ impl Engine {
         let t2 = Instant::now();
 
         let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1e3;
+        self.telemetry.push_gpu(self.renderer.gpu_times(self.settings.deterministic));
         self.telemetry.push(Sample {
             dt: dt as f32 * 1e3,
-            stream: ms(t0, t1),
+            stream: ms(t0, t1) - waited,
             encode: ms(t1, t2),
-            gpu: self.renderer.gpu_times(),
             patches: stats.drawn,
             triangles: self.renderer.stats.triangles,
             draw_calls: self.renderer.stats.draw_calls,

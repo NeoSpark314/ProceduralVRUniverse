@@ -153,7 +153,7 @@ fn replay(a: &Args) {
     let frames = a.num("frames", 600.0) as usize;
     let mut lines = Vec::new();
     println!("{} | {}x{} x{eyes_n} | {frames} frames | {}", g.name, size.0, size.1, a.get("variants", "default"));
-    println!("{:<10} {:>16} {:>16} {:>9} {:>10} {:>6} {:>6} {:>10}", "route", "stream ms p50/max", "encode ms p50/max", "patches", "triangles", "late", "pool", "image hash");
+    println!("{:<10} {:>16} {:>16} {:>9} {:>10} {:>6} {:>6} {:>21} {:>10}", "route", "stream ms p50/max", "encode ms p50/max", "patches", "triangles", "late", "pool", "gpu ms p50/p95/max", "image hash");
     for name in names {
         let (route, len) = routes::by_name(name).expect("unknown route");
         let mut e = Engine::new(&g.device, &g.queue, FORMAT, a.settings());
@@ -174,9 +174,10 @@ fn replay(a: &Args) {
         let t = &e.telemetry;
         let (s, n) = (t.spread(|s| s.stream), t.spread(|s| s.encode));
         println!(
-            "{name:<10} {:>8.2} /{:>7.2} {:>8.2} /{:>7.2} {:>9.0} {:>10.0} {:>6.0} {:>6.0} {:>10.10}",
+            "{name:<10} {:>8.2} /{:>7.2} {:>8.2} /{:>7.2} {:>9.0} {:>10.0} {:>6.0} {:>6.0} {:>21} {:>10.10}",
             s.median, s.max, n.median, n.max,
             t.spread(|s| s.patches as f32).max, t.spread(|s| s.triangles as f32).max, t.spread(|s| s.late as f32).max, t.spread(|s| s.resident as f32).max,
+            { let g = t.gpu_total(); format!("{:.2}/{:.2}/{:.2}", g.median, g.p95, g.max) },
             format!("{hash:016x}")
         );
         lines.push(t.json(name));
