@@ -38,7 +38,30 @@ pub fn pipeline_layout(device: &wgpu::Device, groups: &[&wgpu::BindGroupLayout])
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &g, immediate_size: 0 })
 }
 pub fn shader(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
+    #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+    explain_errors(label, source);
     device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+}
+/// The device only says that a shader is wrong. This says what and where; `scripts/check.py` finds the file.
+#[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+fn explain_errors(label: &str, source: &str) {
+    use wgpu::naga::{front::wgsl, valid};
+    let (what, at) = match wgsl::parse_str(source) {
+        Err(e) => (e.message().to_string(), e.location(source)),
+        Ok(m) => match valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&m) {
+            Ok(_) => return,
+            Err(e) => {
+                let (mut what, mut cause) = (e.as_inner().to_string(), std::error::Error::source(e.as_inner()));
+                while let Some(c) = cause {
+                    what += &format!(": {c}");
+                    cause = c.source();
+                }
+                (what, e.location(source))
+            }
+        },
+    };
+    let line = at.and_then(|l| source.lines().nth(l.line_number as usize - 1)).unwrap_or("");
+    panic!("shader '{label}': {what}\nline: {line}");
 }
 pub fn compute(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

@@ -2,7 +2,7 @@
 
 1. State the guess, with a number.
 2. Add a variant next to the current code: a field in `Variants` (`crates/render/src/lib.rs`) and its `key=value` name.
-3. Check that it is right: `cargo test`, then compare `shot` pictures of both variants.
+3. Check that it is right: `python3 scripts/check.py`, then `python3 scripts/check.py --variant key=value` to compare the pictures.
 4. Measure old and new alternately, five times each. On a headset, open `?lab&variants=...` and enter VR.
 5. Keep it if the gain exceeds the run-to-run noise and no other flight gets worse.
 6. Add a line below, also when it failed.

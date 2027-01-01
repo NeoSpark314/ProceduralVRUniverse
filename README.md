@@ -48,6 +48,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together and
 
 ## Test it
 
+    python3 scripts/check.py        # builds, tests, and says which standard views look different from main
     cargo test
     node tests/web-smoke.mjs        # needs Playwright; uses a simulated headset
     node tests/web-smoke.mjs --pages   # the same, under GitHub Pages conditions
