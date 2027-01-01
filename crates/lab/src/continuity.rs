@@ -90,7 +90,6 @@ fn settle(e: &mut Engine, tiny: &View, pose: (DVec3, DQuat)) {
 /// The change of detail between two moments, and the two pictures of it.
 struct Step {
     map: Map,
-    specks: usize,
     old: Vec<u8>,
     new: Vec<u8>,
 }
@@ -130,8 +129,8 @@ impl Flight<'_> {
             view.frame(e, at(e, t), if i == 0 { 1.0 / FINE } else { dt });
             if let Some(old) = held.take() {
                 let new = read_pixels(self.g, &view.tex);
-                let (map, specks) = compare(&view.light(&old), &view.light(&new), view.dims(), view.degrees());
-                each(i - 1, Step { map, specks, old, new });
+                let map = compare(&view.light(&old), &view.light(&new), view.dims(), view.degrees());
+                each(i - 1, Step { map, old, new });
             }
             if i < n {
                 e.hold(next, dt, view.size, &eye);
@@ -309,7 +308,7 @@ pub fn run(a: &Args) {
     let (width, hz, out) = (a.num("width", 512.0) as u32, a.num("hz", 10.0), a.get("out", "out/continuity"));
     let most = a.num("events", 3.0) as usize;
     let plant = a.get("plant", "");
-    println!("{:<9} {:>5} {:>6} {:>5} {:>6} {:>8} {:>6}  worst jumps (x just visible @ seconds, cause, degrees wide)", "route", "pops", "worst", "swim", "specks", "shimmer", "eyes");
+    println!("{:<9} {:>5} {:>6} {:>5} {:>8} {:>6}  worst jumps (x just visible @ seconds, cause, degrees wide)", "route", "pops", "worst", "swim", "shimmer", "eyes");
     for name in names {
         let (route, len) = routes::by_name(name).expect("unknown route");
         let f = Flight {
@@ -321,15 +320,12 @@ pub fn run(a: &Args) {
         };
         let (from, to) = (a.num("from", 0.0), a.num("to", len).min(len));
         let mut e = Engine::new(&g.device, &g.queue, FORMAT, a.settings());
+        e.cull_as = Some(f.wide.pose);
 
         // Coarse pass: where does the picture change more than around it?
-        let (mut maps, mut specks) = (Vec::new(), 0);
+        let mut maps = Vec::new();
         f.load(&mut e, from);
-        f.fly(&mut e, &f.wide, from, 1.0 / hz, ((to - from) * hz).round() as usize, |_, s| {
-            maps.push(s.map);
-            specks += s.specks;
-        });
-        let specks = specks as f32 / maps.len() as f32;
+        f.fly(&mut e, &f.wide, from, 1.0 / hz, ((to - from) * hz).round() as usize, |_, s| maps.push(s.map));
         let mut found: Vec<(usize, f32)> = sudden(&maps.iter().collect::<Vec<_>>()).into_iter().map(|s| s.1).enumerate().filter(|s| s.1 > REPORT).collect();
         found.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         drop(maps);
@@ -404,6 +400,7 @@ pub fn run(a: &Args) {
         }
 
         // Still moments: aliasing and the two eyes.
+        e.cull_as = None;
         let moments = a.num("moments", 3.0) as usize;
         let (mut flicker, mut check, mut eyes) = (0.0f32, 0.0f32, 0.0f32);
         for i in 0..moments {
@@ -415,7 +412,7 @@ pub fn run(a: &Args) {
         }
         let more = if found.len() > tries { "+" } else { "" };
         println!(
-            "{name:<9} {:>5} {:>6.1} {:>5.1} {specks:>6.1} {:>8} {:>5.1}%  {}",
+            "{name:<9} {:>5} {:>6.1} {:>5.1} {:>8} {:>5.1}%  {}",
             format!("{pops}{more}"),
             pop,
             swim,

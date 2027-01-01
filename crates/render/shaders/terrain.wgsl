@@ -95,11 +95,19 @@ fn fs(i: V) -> @location(0) vec4f {
     var c: vec3f;
     if (i.height > 0.0) {
         let slope = dot(N, up);
-        let albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise, mix(big.y, 0.5, plain),
+        var albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise, mix(big.y, 0.5, plain),
             mix(0.25, 0.85, smoothstep(g.style_b.z * 0.25, g.style_b.z * 0.95, dist)));
         let ao = 0.35 + 0.65 * i.material.w;
         // Relief flattens with distance as the ground gets coarser; leaning its slopes more keeps it.
-        let L = normalize(N + (N - up * slope) * 1.8 * smoothstep(12000.0, 120000.0, dist));
+        var L = normalize(N + (N - up * slope) * 1.8 * smoothstep(12000.0, 120000.0, dist));
+        // Beyond the last single tree the forest stays rough: crowns catch the light, gaps are dark.
+        let wood = woodland(i.material.x, i.material.y, slope, i.height, mix(big.y, 0.5, plain)) * smoothstep(g.style_b.z * 0.45, g.style_b.z, dist);
+        let crowns = (small.xz - 0.5) * 2.4 * wood * (1.0 - smoothstep(4000.0, 14000.0, dist));
+        L = normalize(L + cross(up, sun) * crowns.x + normalize(sun - up * mu + 1e-5) * (crowns.y + (broad.w - 0.5) * wood * plain));
+        // Gaps between crowns are dark and blue like the conifers; the average stays the same.
+        let near_wood = wood * (1.0 - smoothstep(5000.0, 16000.0, dist));
+        let tuft = smoothstep(0.35, 0.65, small.x * 0.6 + big.w * 0.4);
+        albedo *= mix(vec3f(1.0), mix(vec3f(0.42, 0.56, 0.72), vec3f(1.5, 1.38, 1.15), tuft), near_wood * 0.85);
         // Steep ground is stacked rock, like the giant pillars: lit ledges, dark joints.
         let steep = (1.0 - smoothstep(0.74, 0.90, slope)) * (1.0 - smoothstep(25000.0, 70000.0, dist));
         var joint = 0.0;

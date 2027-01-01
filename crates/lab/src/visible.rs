@@ -86,9 +86,8 @@ fn halve<const N: usize>(v: &[[f32; N]], w: usize, h: usize) -> Vec<[f32; N]> {
     out
 }
 
-/// Lone pixels that flash, such as sky seen through a hairline gap. They are taken out of the difference, because
-/// they are a fault of their own and would drown the pops. Returns how many there were.
-fn take_specks(v: &mut [[f32; 5]], w: usize, h: usize) -> usize {
+/// Takes lone flashing pixels out of the difference. They are aliasing or hairline gaps, not pops, and would drown them.
+fn drop_specks(v: &mut [[f32; 5]], w: usize, h: usize) {
     let strong = |d: &[f32; 5]| d[0].abs() > 0.1 * (d[3] + BLACK);
     let mut found = Vec::new();
     for i in (0..v.len()).filter(|i| strong(&v[*i])) {
@@ -99,15 +98,14 @@ fn take_specks(v: &mut [[f32; 5]], w: usize, h: usize) -> usize {
             found.push(i);
         }
     }
-    for i in &found {
-        v[*i][..3].fill(0.0);
+    for i in found {
+        v[i][..3].fill(0.0);
     }
-    found.len()
 }
 
-/// Visibility of the change from `a` to `b`, and the number of lone flashing pixels left out of it.
+/// Visibility of the change from `a` to `b`.
 /// `degrees`: size of one pixel.
-pub fn compare(a: &[[f32; 3]], b: &[[f32; 3]], (mut w, mut h): (usize, usize), degrees: f32) -> (Map, usize) {
+pub fn compare(a: &[[f32; 3]], b: &[[f32; 3]], (mut w, mut h): (usize, usize), degrees: f32) -> Map {
     // Difference in brightness and two colour directions, then brightness and its square.
     let mut v: Vec<[f32; 5]> = a
         .iter()
@@ -118,7 +116,7 @@ pub fn compare(a: &[[f32; 3]], b: &[[f32; 3]], (mut w, mut h): (usize, usize), d
             [yb - ya, (b[0] - b[1]) - (a[0] - a[1]), (b[2] - yb) - (a[2] - ya), y, y * y]
         })
         .collect();
-    let specks = take_specks(&mut v, w, h);
+    drop_specks(&mut v, w, h);
     // A single pixel of an edge flips with the smallest change, so the smallest square is 2 x 2.
     v = halve(&v, w, h);
     (w, h) = (w / 2, h / 2);
@@ -135,7 +133,7 @@ pub fn compare(a: &[[f32; 3]], b: &[[f32; 3]], (mut w, mut h): (usize, usize), d
         v = halve(&v, w, h);
         (w, h, size) = (w / 2, h / 2, size * 2.0);
     }
-    (Map { levels, v: out }, specks)
+    Map { levels, v: out }
 }
 
 #[cfg(test)]
@@ -147,7 +145,7 @@ mod tests {
         (0..W * W).map(|i| [f(i % W, i / W); 3]).collect()
     }
     fn worst(a: &[[f32; 3]], b: &[[f32; 3]]) -> (Spot, f32) {
-        let m = compare(a, b, (W, W), 0.15).0;
+        let m = compare(a, b, (W, W), 0.15);
         let (i, v) = m.worst();
         (m.spot(i), v)
     }
@@ -159,7 +157,7 @@ mod tests {
     fn finds_a_planted_change_where_it_is() {
         let (s, v) = worst(&grey(|_, _| 0.3), &grey(square(64, 16, 0.1)));
         assert!(v > 3.0, "{v}");
-        assert_eq!(compare(&grey(|_, _| 0.3), &grey(square(64, 16, 0.1)), (W, W), 0.15).0.at(s), v);
+        assert_eq!(compare(&grey(|_, _| 0.3), &grey(square(64, 16, 0.1)), (W, W), 0.15).at(s), v);
         assert!(s.x >= 64 && s.y >= 64 && s.x + s.size <= 80, "{s:?}");
     }
 
@@ -177,8 +175,8 @@ mod tests {
 
     #[test]
     fn a_lone_pixel_is_a_speck_not_a_pop() {
-        let (m, specks) = compare(&grey(|_, _| 0.3), &grey(square(64, 1, 2.0)), (W, W), 0.15);
-        assert_eq!((m.worst().1, specks), (0.0, 1));
+        let m = compare(&grey(|_, _| 0.3), &grey(square(64, 1, 2.0)), (W, W), 0.15);
+        assert_eq!(m.worst().1, 0.0);
     }
 
     #[test]

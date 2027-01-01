@@ -18,6 +18,10 @@ Then:
     scripts/build-web.sh
     python3 scripts/serve.py        # http://localhost:8080
 
+**Shared version:** every push to `main` is published to https://neospark314.github.io/ProceduralVRUniverse/ by
+`.github/workflows/pages.yml`. GitHub Pages cannot send the cross-origin headers that shared memory needs, so the engine
+must keep working without `SharedArrayBuffer`. `python3 scripts/serve.py --pages` serves the same conditions locally.
+
 **On a Quest 3** (Browser 156 or later, which adds WebGPU in WebXR): connect it by USB with developer mode on, run
 `adb reverse tcp:8080 tcp:8080`, open `http://localhost:8080` in the headset's browser and press *Enter VR*.
 WebXR only works on `localhost` or over HTTPS.
@@ -44,7 +48,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it fits together and
 
 ## Test it
 
+    python3 scripts/check.py        # builds, tests, and says which standard views look different from main
     cargo test
     node tests/web-smoke.mjs        # needs Playwright; uses a simulated headset
+    node tests/web-smoke.mjs --pages   # the same, under GitHub Pages conditions
 
 MIT license.

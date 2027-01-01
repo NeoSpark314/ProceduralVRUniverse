@@ -8,7 +8,7 @@ use pilot::{Input, Pilot};
 use pvu_render::{Eye, EyeView, Frame, Renderer, Variants};
 use pvu_stream::{Config, DrawPatch, Streamer};
 use pvu_world::style::Style;
-use pvu_world::system::{sea_cover, Body, Kind, System};
+use pvu_world::system::{sea_cover_fine, Body, Kind, System};
 use routes::Route;
 use telemetry::{Sample, Telemetry};
 use web_time::Instant;
@@ -69,6 +69,9 @@ pub struct Engine {
     /// Where the next frame will look from. Set it to keep what that view needs when culling, so that
     /// `hold` can draw it with this frame's detail.
     pub next_pose: Option<(DVec3, DQuat)>,
+    /// Choose the ground for this view instead of the one that is drawn. A close-up then shows what the whole view
+    /// would, including mistakes in culling.
+    pub cull_as: Option<EyePose>,
 }
 
 /// Is a patch of ground out of sight below the cloud sea? Follows the lines of sight to nine points of
@@ -78,7 +81,7 @@ fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
     let Some(sea) = b.sea else { return false };
     let (r, size) = (b.radius(), d.frame.half * b.radius() * 2.0);
     let above = cam.length() - r - sea;
-    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 1_250.0 {
+    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 650.0 {
         return false;
     }
     (0..9).all(|k| {
@@ -92,7 +95,7 @@ fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
         }
         let enter = -half - root.sqrt();
         // The sea fades out right in front of the head.
-        enter > 900.0 && enter < len && sea_cover(b, (cam + ray * enter).normalize()) > 0.72
+        enter > 900.0 && enter < len && sea_cover_fine(b, (cam + ray * enter).normalize()) > 0.66
     })
 }
 
@@ -102,7 +105,7 @@ impl Engine {
         let mut renderer = Renderer::new(device, queue, format, settings.samples, settings.stream.slots, &system);
         renderer.variants = settings.variants;
         let (position, rotation) = routes::start(&system);
-        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, settings, time: 0.0, last_head: None, next_pose: None }
+        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, settings, time: 0.0, last_head: None, next_pose: None, cull_as: None }
     }
 
     pub fn play(&mut self, route: Option<Route>) {
@@ -139,7 +142,8 @@ impl Engine {
             _ => DVec3::ZERO,
         };
         self.last_head = Some(head);
-        let views = eye_views(head, self.pilot.position, ship, eyes);
+        let poses: Vec<EyePose> = eyes.iter().map(|e| e.1).collect();
+        let views = eye_views(head, self.pilot.position, ship, &poses);
 
         let near = self.system.nearest(head);
         let b = &self.system.bodies[near];
@@ -170,14 +174,11 @@ impl Engine {
                 s.complete(slot, lo, hi);
             }
             s.set_paused(!self.renderer.can_generate());
-            let mut planes = [views[0].planes(); 4];
-            let mut n = 0;
-            let next = self.next_pose.map(|(p, r)| eye_views(head, p, r, eyes));
-            for v in views.iter().chain(next.iter().flatten()) {
-                planes[n] = v.planes();
-                n += 1;
-            }
-            s.update(head - self.system.bodies[*i].position, velocity, self.time, &planes[..n]);
+            let cull = self.cull_as.map_or(poses, |p| vec![p]);
+            let now = eye_views(head, self.pilot.position, ship, &cull);
+            let next = self.next_pose.map(|(p, r)| eye_views(head, p, r, &cull));
+            let planes: Vec<_> = now.iter().chain(next.iter().flatten()).map(|v| v.planes()).collect();
+            s.update(head - self.system.bodies[*i].position, velocity, self.time, &planes);
             let body = &self.system.bodies[*i];
             if self.renderer.variants.sea && !self.renderer.variants.under {
                 let cam = head - body.position;
@@ -215,7 +216,8 @@ impl Engine {
     /// frame shows what a change of detail does to the picture, without any camera motion.
     pub fn hold(&mut self, (position, rotation): (DVec3, DQuat), dt: f64, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
         let head = self.last_head.expect("hold needs a frame before it");
-        let views = eye_views(head, position, rotation, eyes);
+        let poses: Vec<EyePose> = eyes.iter().map(|e| e.1).collect();
+        let views = eye_views(head, position, rotation, &poses);
         let (active, draws, scatter) = match &self.streamer {
             Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..]),
             None => (None, &[][..], &[][..]),
@@ -237,9 +239,9 @@ impl Engine {
 }
 
 /// Eyes of a ship at `position`, relative to `head`.
-fn eye_views(head: DVec3, position: DVec3, ship: DQuat, eyes: &[(&wgpu::TextureView, EyePose)]) -> Vec<EyeView> {
+fn eye_views(head: DVec3, position: DVec3, ship: DQuat, eyes: &[EyePose]) -> Vec<EyeView> {
     let view = |e: &EyePose| EyeView::new((ship.as_quat() * e.rotation).normalize(), (position + ship * e.position.as_dvec3() - head).as_vec3(), e.tan, NEAR);
-    eyes.iter().map(|(_, e)| view(e)).collect()
+    eyes.iter().map(view).collect()
 }
 
 /// Rotation looking along `forward` with `up` as close to up as possible.

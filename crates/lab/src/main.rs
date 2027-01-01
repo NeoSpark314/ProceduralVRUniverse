@@ -1,6 +1,7 @@
 //! The performance lab: pictures, recorded flights, correctness checks and small benchmarks.
 mod continuity;
 mod visible;
+mod views;
 
 use glam::DVec3;
 use pvu_app::{pilot::Input, routes, Engine, EyePose, Settings};
@@ -18,6 +19,8 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
   continuity  route=lowland out=out/continuity variants=...   pops, shimmer and eye mismatch; see docs/CONTINUITY.md
   parity  compares GPU terrain with the CPU reference
   bench   times CPU patch generation and patch selection
+  views   out=out/views pick=hover,cave variants=...   draws the standard views
+  compare old=DIR new=DIR sheet=out/compare.png        says which of them changed (see scripts/check.py)
 
 routes:   lowland, ascent, descent, transfer, hover, dusk, pillars, above, orbit, all (replay only)
 variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off banks=on|off sea=on|off rocks=on|off under=on|off  (comma separated)";
@@ -274,6 +277,8 @@ fn main() {
             println!("largest difference: {h:.4} m in height, {n:.3} degrees in normals");
         }
         "bench" => bench(),
+        "views" => views::draw(&args),
+        "compare" => views::compare(&args),
         _ => println!("{HELP}"),
     }
 }

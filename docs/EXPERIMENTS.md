@@ -2,7 +2,7 @@
 
 1. State the guess, with a number.
 2. Add a variant next to the current code: a field in `Variants` (`crates/render/src/lib.rs`) and its `key=value` name.
-3. Check that it is right: `cargo test`, then compare `shot` pictures of both variants.
+3. Check that it is right: `python3 scripts/check.py`, then `python3 scripts/check.py --variant key=value` to compare the pictures.
 4. Measure old and new alternately, five times each. On a headset, open `?lab&variants=...` and enter VR.
 5. Keep it if the gain exceeds the run-to-run noise and no other flight gets worse.
 6. Add a line below, also when it failed.
@@ -61,7 +61,8 @@ Cloud banks showed no clear cost.
 | 2027-01-01 | Cloud sea reads one texture projection where one is enough, and only the scales in use | Same look. Together with the row above, medians went from 1.66 to 1.11 ms in hover, 1.71 to 1.16 in pillars and 2.01 to 1.60 in above; viewpoints moved slightly in between | yes |
 | 2027-01-01 | Layered rock with two levels of blocks, taller clouds, sea disc of 160 x 88 | Worst triangles, two eyes, 50 frames: transfer 1.12 million, lowland 0.78. RTX 6000 Ada, 3360 x 3520, interleaved builds: 16 to 34% slower than the second pass | yes |
 | 2027-01-01 | Cloud piles per vertex instead of per pixel, and open places skipped before any texture read | Same picture. Same card, interleaved: 8 to 20% faster. Medians: hover 1.36 ms, pillars 1.41, above 1.72, dusk 1.42, lowland 1.32. Against the second pass that is 9 to 12% slower in hover, pillars and dusk, level elsewhere | yes |
-| 2027-01-01 | Against the flat look: cloud sea shaded by its thickness, its shadow on the ground (one cube lookup), relief that leans more with distance, mountains of up to about 4 km, layered cliffs, a shadow strip per tree | Worst triangles, two eyes, 50 frames: transfer 1.18 million, lowland 0.97. GPU to be measured | yes |
+| 2027-01-01 | Against the flat look: cloud sea shaded by its thickness, its shadow on the ground (one cube lookup), relief that leans more with distance, mountains of up to about 4 km, layered cliffs, a shadow strip per tree | Worst triangles, two eyes, 50 frames: transfer 1.18 million, lowland 0.97. A first run on the RTX 6000 Ada suggests 8 to 18% slower in pillars, above and ascent, but the card was busy with something else, so it needs a repeat | yes |
+| 2027-01-01 | Ground hidden by clouds tested with the same cloud shapes as the picture, so the safety margins shrink; light and dark crowns in the forest beyond the last trees | Same picture with and without the skipping in 11 views. Worst triangles in 30 to 50 frames: hover 660 to 536 thousand, pillars 684 to 495, ascent 564 to 439; transfer stays at 1.18 million, so the limit there is no further away. GPU to be measured | yes |
 
 ## Worth trying next
 

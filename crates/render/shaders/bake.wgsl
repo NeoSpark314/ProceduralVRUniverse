@@ -17,7 +17,7 @@ fn swirl(d: vec3f, f: f32, k: f32) -> vec3f {
 fn sea_cover(d: vec3f) -> f32 {
     var p = d * 2.6 + 11.7; var a = 1.0; var s = 0.0;
     for (var i = 0; i < 3; i++) { s += a * n3(p); p = p * 2.1 + 3.3; a *= 0.5; }
-    // Finer shapes the CPU leaves out; `hidden_by_sea` keeps a margin for them.
+    // Finer shapes, on the CPU only in `sea_cover_fine`.
     for (var i = 0; i < 4; i++) { s += a * n3(p) * 0.9; p = p * 2.1 + 3.3; a *= 0.55; }
     return clamp(0.50 + s * 1.7, 0.0, 1.0);
 }
