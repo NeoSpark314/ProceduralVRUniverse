@@ -30,8 +30,9 @@ fn sea_vs(@builtin(vertex_index) vi: u32) -> SeaV {
     let around = piles(ground);
     let pile = around.w;
     let c = sea_cover(n) + pile * 0.65;
+    // Nearby the edges pour down to the ground. Far away the mesh is too coarse for that, and a flat edge looks the same.
     let cover = smoothstep(0.42, 0.60, c);
-    let H = g.sea.x + sea_shape(h, pile, c) - (1.0 - cover) * 1700.0;
+    let H = g.sea.x + sea_shape(h, pile, c) - (1.0 - cover) * mix(1700.0, 0.0, smoothstep(20000.0, 70000.0, length(ground)));
     var o: SeaV;
     o.pile = around;
     o.rel = flat_dir * ((R + H) * s) + up * (H - alt - (R + H) * 2.0 * half * half);
