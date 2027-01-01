@@ -32,6 +32,16 @@ pub struct Spot {
 }
 
 impl Map {
+    /// Edge length of square `i` in pixels.
+    pub fn size(&self, mut i: usize) -> usize {
+        for (l, &(w, h)) in self.levels.iter().enumerate() {
+            if i < w * h {
+                return 2 << l;
+            }
+            i -= w * h;
+        }
+        unreachable!("index outside the map")
+    }
     pub fn spot(&self, mut i: usize) -> Spot {
         for (l, &(w, h)) in self.levels.iter().enumerate() {
             if i < w * h {

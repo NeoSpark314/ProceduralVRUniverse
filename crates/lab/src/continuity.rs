@@ -140,11 +140,20 @@ impl Flight<'_> {
         e.next_pose = None;
     }
 
-    /// The largest single-frame jump between `start` and `start + len`.
+    /// The largest jump within one frame at the headset's rate, between `start` and `start + len`. Narrows a long
+    /// interval down first.
     fn jump(&self, e: &mut Engine, start: f64, len: f64) -> Jump {
+        let frames = (len * FINE).round() as usize;
+        if frames > 12 {
+            let (part, mut maps) = (frames.div_ceil(6), Vec::new());
+            self.approach(e, start);
+            self.fly(e, &self.wide, start, part as f64 / FINE, 6, |_, s| maps.push(s.map));
+            let (i, _) = sudden(&maps.iter().collect::<Vec<_>>()).iter().map(|s| s.1).enumerate().fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+            return self.jump(e, start + (i * part) as f64 / FINE, part as f64 / FINE);
+        }
         let mut steps = Vec::new();
         self.approach(e, start);
-        self.fly(e, &self.wide, start, 1.0 / FINE, (len * FINE).ceil() as usize, |_, s| steps.push(s));
+        self.fly(e, &self.wide, start, 1.0 / FINE, frames, |_, s| steps.push(s));
         let maps: Vec<&Map> = steps.iter().map(|s| &s.map).collect();
         let (i, spot, size) = sudden(&maps).into_iter().enumerate().fold((0, 0, 0.0), |a, (i, (spot, v))| if v > a.2 { (i, spot, v) } else { a });
         let s = steps.swap_remove(i);
@@ -177,18 +186,21 @@ fn sudden(maps: &[&Map]) -> Vec<(usize, f32)> {
     (0..maps.len())
         .map(|i| {
             let (lo, hi) = (i.saturating_sub(3), (i + 4).min(maps.len()));
+            // Aliasing lives in the smallest squares, so a larger one wins at the same visibility.
             let mut best = (0, 0.0f32);
+            let mut best_rank = 0.0f32;
             let mut around = Vec::with_capacity(7);
             for (k, &v) in maps[i].v.iter().enumerate() {
-                if v <= best.1 {
+                let size = (maps[i].size(k) as f32).sqrt();
+                if v * size <= best_rank {
                     continue;
                 }
                 around.clear();
                 around.extend((lo..hi).filter(|j| *j != i).map(|j| maps[j].v[k]));
                 around.sort_unstable_by(f32::total_cmp);
                 let usual = around.get(around.len() / 2).copied().unwrap_or(0.0);
-                if v - usual > best.1 {
-                    best = (k, v - usual);
+                if (v - usual) * size > best_rank {
+                    (best, best_rank) = ((k, v - usual), (v - usual) * size);
                 }
             }
             best
@@ -326,13 +338,13 @@ pub fn run(a: &Args) {
         let mut maps = Vec::new();
         f.load(&mut e, from);
         f.fly(&mut e, &f.wide, from, 1.0 / hz, ((to - from) * hz).round() as usize, |_, s| maps.push(s.map));
-        let mut found: Vec<(usize, f32)> = sudden(&maps.iter().collect::<Vec<_>>()).into_iter().map(|s| s.1).enumerate().filter(|s| s.1 > REPORT).collect();
+        let mut found: Vec<(usize, f32)> = sudden(&maps.iter().collect::<Vec<_>>()).into_iter().enumerate().filter(|(_, s)| s.1 > REPORT).map(|(i, s)| (i, s.1 * (maps[i].size(s.0) as f32).sqrt())).collect();
         found.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         drop(maps);
 
         // Fine pass at the headset's frame rate. Then time slows down eightfold at each jump: a slide shrinks with
         // the step, a pop does not.
-        let tries = found.len().min(most * 2);
+        let tries = found.len().min(most * 2 + 1);
         let mut jumps = Vec::new();
         for (i, _) in &found[..tries] {
             let mut j = f.jump(&mut e, from + *i as f64 / hz, 1.0 / hz);
