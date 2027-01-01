@@ -136,10 +136,14 @@ async function measure(names) {
 
 // ---- start -------------------------------------------------------------------
 async function start() {
-  if (!navigator.gpu) throw new Error('This browser has no WebGPU.\nOn a Quest, update to Browser 156 or later.');
+  const advice = 'Try an up-to-date Chrome or Edge on Windows, Mac or Android, or Safari 26 or later.\nOn a Quest, update to Browser 156 or later.';
+  if (!navigator.gpu) throw new Error(`This browser has no WebGPU, which this page needs to draw.\n\n${advice}`);
   // The adapter must be able to serve a headset. wgpu cannot ask for that itself.
   const request = navigator.gpu.requestAdapter.bind(navigator.gpu);
   navigator.gpu.requestAdapter = async (o) => (await request({ ...o, xrCompatible: true })) ?? request(o);
+  if (!(await navigator.gpu.requestAdapter())) {
+    throw new Error(`This browser has WebGPU, but found no graphics card it can use.\nCheck that hardware acceleration is on in the browser settings.\n\n${advice}`);
+  }
 
   await init();
   canvas.width = canvas.clientWidth;
