@@ -8,7 +8,7 @@ use pilot::{Input, Pilot};
 use pvu_render::{Eye, EyeView, Frame, Renderer, Variants};
 use pvu_stream::{Config, DrawPatch, Streamer};
 use pvu_world::style::Style;
-use pvu_world::system::{sea_cover, Body, Kind, System};
+use pvu_world::system::{sea_cover_fine, Body, Kind, System};
 use routes::Route;
 use telemetry::{Sample, Telemetry};
 use web_time::Instant;
@@ -75,7 +75,7 @@ fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
     let Some(sea) = b.sea else { return false };
     let (r, size) = (b.radius(), d.frame.half * b.radius() * 2.0);
     let above = cam.length() - r - sea;
-    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 1_250.0 {
+    if above < 300.0 || size > 9_000.0 || d.max_h as f64 > sea - 650.0 {
         return false;
     }
     (0..9).all(|k| {
@@ -89,7 +89,7 @@ fn hidden_by_sea(b: &Body, cam: DVec3, d: &DrawPatch) -> bool {
         }
         let enter = -half - root.sqrt();
         // The sea fades out right in front of the head.
-        enter > 900.0 && enter < len && sea_cover(b, (cam + ray * enter).normalize()) > 0.72
+        enter > 900.0 && enter < len && sea_cover_fine(b, (cam + ray * enter).normalize()) > 0.66
     })
 }
 

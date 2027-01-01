@@ -318,6 +318,21 @@ fn giant(r: &mut Rng, name: &str, position: DVec3, radius: f64, rings: Option<(f
     }
 }
 
+/// `sea_cover` with the finer shapes that only the picture needs.
+pub fn sea_cover_fine(b: &Body, dir: DVec3) -> f32 {
+    if b.sea.is_none() {
+        return 0.0;
+    }
+    let (mut p, mut a, mut s) = (dir.as_vec3() * 2.6 + 11.7, 1.0, 0.0);
+    for i in 0..7 {
+        let c = p.floor();
+        s += a * crate::noise::noised(c.as_ivec3(), p - c).x * if i < 3 { 1.0 } else { 0.9 };
+        p = p * 2.1 + 3.3;
+        a *= if i < 3 { 0.5 } else { 0.55 };
+    }
+    (0.50 + s * 1.7).clamp(0.0, 1.0)
+}
+
 /// How firmly the cloud sea covers a place, 0..1; above one half it is closed. The bake of the cloud
 /// maps in `bake.wgsl` repeats this.
 pub fn sea_cover(b: &Body, dir: DVec3) -> f32 {
