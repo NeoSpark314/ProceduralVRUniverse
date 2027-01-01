@@ -1,0 +1,181 @@
+//! Ties the modules together: flight, streaming, rendering, and measurement.
+pub mod pilot;
+pub mod routes;
+pub mod telemetry;
+
+use glam::{DQuat, DVec3, Quat, Vec3};
+use pilot::{Input, Pilot};
+use pvu_render::{Eye, EyeView, Frame, Renderer, Variants};
+use pvu_stream::{Config, Streamer};
+use pvu_world::system::{Kind, System};
+use routes::Route;
+use telemetry::{Sample, Telemetry};
+use web_time::Instant;
+
+pub const NEAR: f32 = 0.1;
+/// Terrain and atmosphere take over from the distant-planet view at this many radii.
+const ACTIVE_RANGE: f64 = 40.0;
+
+/// Position and projection of one eye in the ship's seat. Metres; -Z is forward.
+#[derive(Clone, Copy, Debug)]
+pub struct EyePose {
+    pub position: Vec3,
+    pub rotation: Quat,
+    /// Tangents of the half angles: left, right, down, up.
+    pub tan: [f32; 4],
+}
+
+impl EyePose {
+    pub fn mono(fov_y: f32, aspect: f32) -> Self {
+        let t = (fov_y * 0.5).tan();
+        Self { position: Vec3::ZERO, rotation: Quat::IDENTITY, tan: [-t * aspect, t * aspect, -t, t] }
+    }
+    /// Two parallel eyes, roughly a Quest 3.
+    pub fn stereo() -> [Self; 2] {
+        [-1.0f32, 1.0].map(|s| Self {
+            position: Vec3::new(s * 0.0315, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+            tan: if s < 0.0 { [-1.38, 0.84, -1.19, 0.97] } else { [-0.84, 1.38, -1.19, 0.97] },
+        })
+    }
+}
+
+pub struct Settings {
+    pub seed: u64,
+    pub stream: Config,
+    pub samples: u32,
+    pub variants: Variants,
+    /// Wait for generated patches, so a replay draws identical frames on every run.
+    pub deterministic: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { seed: 1, stream: Config::default(), samples: 4, variants: Variants::default(), deterministic: false }
+    }
+}
+
+pub struct Engine {
+    pub system: System,
+    pub pilot: Pilot,
+    pub renderer: Renderer,
+    pub telemetry: Telemetry,
+    pub route: Option<(Route, f64)>,
+    streamer: Option<(usize, Streamer)>,
+    settings: Settings,
+    time: f64,
+    last_head: Option<DVec3>,
+}
+
+impl Engine {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, settings: Settings) -> Self {
+        let system = System::new(settings.seed);
+        let mut renderer = Renderer::new(device, queue, format, settings.samples, settings.stream.slots, &system);
+        renderer.variants = settings.variants;
+        let (position, rotation) = routes::start(&system);
+        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, streamer: None, settings, time: 0.0, last_head: None }
+    }
+
+    pub fn play(&mut self, route: Option<Route>) {
+        self.route = route.map(|r| (r, 0.0));
+        self.last_head = None;
+    }
+
+    /// Advances by `dt` seconds and draws. `eyes` pairs a target with its pose.
+    pub fn frame(&mut self, dt: f64, input: &Input, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
+        let t0 = Instant::now();
+        let dt = dt.clamp(0.0, 0.1);
+        self.time += dt;
+        match &mut self.route {
+            Some((route, t)) => {
+                *t += dt;
+                let (p, r) = route.pose(&self.system, *t);
+                self.pilot.place(p, r);
+            }
+            None => self.pilot.step(&self.system, input, dt),
+        }
+
+        // Everything is drawn relative to the point between the eyes.
+        let n = eyes.len().max(1) as f32;
+        let mid = eyes.iter().map(|e| e.1.position).sum::<Vec3>() / n;
+        let ship = self.pilot.rotation;
+        let head = self.pilot.position + ship * mid.as_dvec3();
+        let velocity = match self.last_head {
+            Some(l) if dt > 0.0 => (head - l) / dt,
+            _ => DVec3::ZERO,
+        };
+        self.last_head = Some(head);
+        let views: Vec<EyeView> = eyes
+            .iter()
+            .map(|(_, e)| EyeView::new((ship.as_quat() * e.rotation).normalize(), ship.as_quat() * (e.position - mid), e.tan, NEAR))
+            .collect();
+
+        let near = self.system.nearest(head);
+        let b = &self.system.bodies[near];
+        let active = (b.kind == Kind::Terrain && (head - b.position).length() < b.radius() * ACTIVE_RANGE).then_some(near);
+        if self.streamer.as_ref().map(|s| s.0) != active {
+            // Results still on their way belong to the planet we left.
+            while self.streamer.as_ref().is_some_and(|s| s.1.in_flight() > 0) {
+                let s = &mut self.streamer.as_mut().unwrap().1;
+                let mut any = false;
+                for (slot, lo, hi) in self.renderer.poll_completed(true) {
+                    s.complete(slot, lo, hi);
+                    any = true;
+                }
+                if !any {
+                    self.renderer.forget_in_flight();
+                    break;
+                }
+            }
+            self.streamer = active.map(|i| (i, Streamer::new(self.settings.stream, self.system.bodies[i].radius(), 0.3)));
+        }
+        if let Some((i, s)) = &mut self.streamer {
+            for (slot, lo, hi) in self.renderer.poll_completed(self.settings.deterministic) {
+                s.complete(slot, lo, hi);
+            }
+            s.set_paused(!self.renderer.can_generate());
+            let planes: [_; 2] = [0, 1].map(|k| views[k.min(views.len() - 1)].planes());
+            s.update(head - self.system.bodies[*i].position, velocity, self.time, &planes[..views.len()]);
+        }
+        let t1 = Instant::now();
+
+        let (draws, requests, stats) = match &self.streamer {
+            Some((_, s)) => (&s.draws[..], &s.requests[..], s.stats),
+            None => (&[][..], &[][..], Default::default()),
+        };
+        let frame = Frame { head, time: self.time, system: &self.system, active, draws, requests, exposure: 1.0 };
+        let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
+        self.renderer.render(&frame, size, &targets);
+        let t2 = Instant::now();
+
+        let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1e3;
+        self.telemetry.push(Sample {
+            dt: dt as f32 * 1e3,
+            stream: ms(t0, t1),
+            encode: ms(t1, t2),
+            gpu: self.renderer.gpu_times(),
+            patches: stats.drawn,
+            triangles: self.renderer.stats.triangles,
+            draw_calls: self.renderer.stats.draw_calls,
+            generated: stats.requested,
+            late: stats.late,
+            resident: stats.resident,
+        });
+    }
+
+    /// Name of the nearest body and height above its ground in metres.
+    pub fn whereabouts(&self) -> (&str, f64) {
+        let b = &self.system.bodies[self.system.nearest(self.pilot.position)];
+        let rel = self.pilot.position - b.position;
+        (&b.name, rel.length() - b.radius() - if rel.length() < b.radius() * 1.1 { b.ground(rel.normalize()) } else { 0.0 })
+    }
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+}
+
+/// Rotation looking along `forward` with `up` as close to up as possible.
+pub fn look(forward: DVec3, up: DVec3) -> DQuat {
+    let z = -forward.normalize();
+    let x = up.cross(z).normalize();
+    DQuat::from_mat3(&glam::DMat3::from_cols(x, z.cross(x), z))
+}

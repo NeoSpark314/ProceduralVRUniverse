@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+glam = { version = "0.30", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "31"
+pvu-world = { path = "crates/world" }
+pvu-stream = { path = "crates/stream" }
+pvu-render = { path = "crates/render" }
+pvu-app = { path = "crates/app" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+
+# Fast enough to run the engine, still quick to rebuild.
+[profile.dev]
+opt-level = 2
+debug = 1

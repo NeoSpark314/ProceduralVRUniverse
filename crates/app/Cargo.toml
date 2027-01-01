@@ -1,0 +1,13 @@
+[package]
+name = "pvu-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+wgpu.workspace = true
+pvu-world.workspace = true
+pvu-stream.workspace = true
+pvu-render.workspace = true
+web-time = "1"

@@ -1,0 +1,132 @@
+struct Globals {
+    sun: vec4f,       // direction, cosine of angular radius
+    planet: vec4f,    // centre relative to the head, radius
+    up: vec4f,        // head's up direction on the planet, altitude
+    sun_h: vec4f,     // horizontal direction towards the sun, cloud cover
+    horizon: vec4f,   // horizon angle from zenith, top limit angle, entry distance, active (0/1)
+    rayleigh: vec4f,  // coefficient, scale height
+    mie: vec4f,       // coefficient, scale height, atmosphere thickness, cloud altitude
+    time: vec4f,      // seconds, exposure, encode sRGB (0/1), fog per pixel (0/1)
+    opts: vec4f,      // morph start, skirts (0/1), debug view, smallest body angle
+    ambient: vec4f,
+    sun_pos: vec4f,   // relative to the head
+    pal: array<vec4f, 8>, // lush, dry, rock, strata, sand, snow, shallow, deep
+}
+struct Body {
+    center: vec3f, radius: f32,
+    axis: vec3f, ring_in: f32,
+    rim: vec3f, ring_out: f32,
+    albedo_index: u32, kind: u32, pad0: f32, pad1: f32,
+}
+struct View { view_proj: mat4x4f, eye: vec4f }
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var lin: sampler;
+@group(0) @binding(2) var rep: sampler;
+@group(0) @binding(3) var t_trans: texture_2d<f32>;
+@group(0) @binding(4) var t_sky: texture_2d<f32>;
+@group(0) @binding(5) var t_air: texture_3d<f32>;
+@group(0) @binding(6) var t_cloud: texture_cube<f32>;
+@group(0) @binding(7) var t_tile: texture_2d<f32>;
+@group(0) @binding(8) var t_space: texture_cube<f32>;
+@group(0) @binding(9) var t_bodies: texture_cube_array<f32>;
+@group(0) @binding(10) var<uniform> bodies: array<Body, 8>;
+@group(1) @binding(0) var<uniform> view: View;
+
+const PI = 3.14159265;
+const SUN_POWER = 20.0;
+
+fn sun_light(alt: f32, mu: f32) -> vec3f {
+    // Transmittance towards the sun from a height, by cosine of the sun's zenith angle.
+    let u = sqrt(clamp((mu + 0.35) / 1.35, 0.0, 1.0));
+    let v = sqrt(clamp(alt / g.mie.z, 0.0, 1.0));
+    return textureSampleLevel(t_trans, lin, vec2f(u, v), 0.0).rgb;
+}
+fn azimuth(dir: vec3f) -> f32 {
+    let h = dir - g.up.xyz * dot(dir, g.up.xyz);
+    return acos(clamp(dot(h, g.sun_h.xyz) / max(length(h), 1e-5), -1.0, 1.0)) / PI;
+}
+fn zenith(dir: vec3f) -> f32 { return acos(clamp(dot(dir, g.up.xyz), -1.0, 1.0)); }
+
+// Light scattered in (rgb) and share that passes through (a), all the way to space.
+fn sky(dir: vec3f) -> vec4f {
+    if (g.horizon.w < 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    let th = zenith(dir);
+    if (th < g.horizon.y) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    let x = clamp((g.horizon.x - th) / (g.horizon.x - g.horizon.y), 0.0, 1.0);
+    let n = vec2f(textureDimensions(t_sky));
+    let uv = vec2f(azimuth(dir), sqrt(x)) * (1.0 - 1.0 / n) + 0.5 / n;
+    let s = textureSampleLevel(t_sky, lin, uv, 0.0);
+    // Fade the rim seen from space.
+    let edge = select(1.0, smoothstep(0.0, 0.06, 1.0 - x), g.horizon.y > 0.0);
+    return vec4f(s.rgb * edge, mix(1.0, s.a, edge));
+}
+
+struct Span { near: f32, far: f32 }
+fn air_span(mu: f32) -> Span {
+    let R = g.planet.w; let alt = g.up.w; let r = R + alt; let H = g.mie.z;
+    let b = r * mu;
+    let dg = b * b - alt * (r + R);              // ground
+    let ca = (alt - H) * (r + R + H);
+    let da = max(b * b - ca, 0.0);               // top of the atmosphere
+    let near = select(0.0, max(-b - sqrt(da), 0.0), alt > H);
+    var far = -b + sqrt(da);
+    if (dg > 0.0 && mu < 0.0) { far = -b - sqrt(dg); }
+    return Span(near, max(far, near + 1.0));
+}
+// Haze between the head and a point.
+fn air(dir: vec3f, dist: f32) -> vec4f {
+    if (g.horizon.w < 0.5) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    let mu = clamp(dot(dir, g.up.xyz), -1.0, 1.0);
+    let th = acos(mu);
+    let n = vec3f(textureDimensions(t_air));
+    var v: f32;
+    let px = 0.5 / n.y;
+    if (th < g.horizon.x) {
+        let x = clamp((g.horizon.x - th) / (g.horizon.x - g.horizon.y), 0.0, 1.0);
+        v = 0.5 - px - sqrt(x) * (0.5 - 2.0 * px);
+    } else {
+        let x = clamp((th - g.horizon.x) / (PI - g.horizon.x), 0.0, 1.0);
+        v = 0.5 + px + sqrt(x) * (0.5 - 2.0 * px);
+    }
+    let s = air_span(mu);
+    let w = sqrt(clamp((dist - s.near) / (s.far - s.near), 0.0, 1.0));
+    let u = azimuth(dir) * (1.0 - 1.0 / n.x) + 0.5 / n.x;
+    return textureSampleLevel(t_air, lin, vec3f(u, v, w * (1.0 - 1.0 / n.z) + 0.5 / n.z), 0.0);
+}
+
+fn cloud_cover(dir: vec3f) -> f32 {
+    // Two slowly drifting layers, so the pattern evolves instead of just sliding.
+    let a = g.time.x * 0.0006;
+    let d1 = vec3f(dir.x * cos(a) - dir.z * sin(a), dir.y, dir.x * sin(a) + dir.z * cos(a));
+    let d2 = vec3f(dir.x * cos(a * 0.4) + dir.z * sin(a * 0.4), dir.y, -dir.x * sin(a * 0.4) + dir.z * cos(a * 0.4));
+    let n = textureSampleLevel(t_cloud, lin, d1, 0.0).r * 0.62 + textureSampleLevel(t_cloud, lin, d2.zxy, 0.0).g * 0.38;
+    return n;
+}
+fn cloud_density(n: f32) -> f32 {
+    let t = mix(0.78, 0.36, g.sun_h.w);
+    return smoothstep(t, t + 0.16, n);
+}
+fn cloud_shadow(radial: vec3f, alt: f32) -> f32 {
+    let mu = dot(radial, g.sun.xyz);
+    let lift = max(g.mie.w - alt, 0.0) / max(mu, 0.12);
+    let d = normalize(radial * (g.planet.w + alt) + g.sun.xyz * lift);
+    return 1.0 - 0.72 * cloud_density(cloud_cover(d)) * step(alt, g.mie.w);
+}
+
+fn ring_band(x: f32) -> vec2f {
+    // Brightness and opacity across the rings, x in 0..1.
+    let n = textureSampleLevel(t_tile, rep, vec2f(x * 0.9, 0.13), 0.0).r * 0.6 + textureSampleLevel(t_tile, rep, vec2f(x * 4.0, 0.61), 1.0).g * 0.4;
+    let gap = smoothstep(0.0, 0.015, abs(x - 0.62) - 0.02);
+    return vec2f(0.55 + 0.6 * n, smoothstep(0.0, 0.04, x) * smoothstep(1.0, 0.94, x) * gap * smoothstep(0.25, 0.62, n + 0.12));
+}
+
+fn finish_color(c: vec3f) -> vec3f {
+    let x = max(c * g.time.y, vec3f(0.0));
+    // Filmic curve that keeps saturated colours lively.
+    let m = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+    if (g.time.z < 0.5) { return m; }
+    return select(1.055 * pow(m, vec3f(1.0 / 2.4)) - 0.055, m * 12.92, m < vec3f(0.0031308));
+}
+// Other bodies sit so far from the sun that the direction is the same across one body.
+fn sun_at(center: vec3f) -> vec3f { return normalize(g.sun_pos.xyz - center); }

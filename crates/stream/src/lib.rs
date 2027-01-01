@@ -1,0 +1,464 @@
+//! Detail selection and streaming. Decides which patches to draw and which to generate.
+//! Knows nothing about the GPU: a patch is a slot number plus bounds.
+//!
+//! Rules it guarantees:
+//! - a patch is replaced by its children only when all four are ready, so holes cannot appear;
+//! - newly shown children start in their parent's shape and blend in, so late data never pops;
+//! - at most `budget` patches are requested per frame.
+use glam::{DVec3, Vec3, Vec4};
+use pvu_world::cube::{PatchFrame, PatchId};
+
+pub const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub slots: u32,
+    /// A patch is refined when closer than `range` times its children's edge length.
+    /// Below about 4.5 neighbouring levels can meet before they have finished morphing.
+    pub range: f64,
+    pub max_level: u8,
+    /// New patches per frame.
+    pub budget: usize,
+    /// Patches requested but not yet ready.
+    pub max_in_flight: usize,
+    /// Seconds for late patches to blend in.
+    pub fade: f32,
+    /// Seconds of flight to look ahead.
+    pub look_ahead: f64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { slots: 2048, range: 4.5, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6 }
+    }
+}
+
+/// Fraction of a level's range where morphing starts.
+pub const MORPH_START: f32 = 0.85;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum State {
+    Free,
+    Pending,
+    Ready,
+}
+
+struct Node {
+    id: PatchId,
+    frame: PatchFrame,
+    state: State,
+    parent: u32,
+    children: [u32; 4],
+    min_h: f32,
+    max_h: f32,
+    last_used: u64,
+    /// When the children were last shown, and since when without a break.
+    split_frame: u64,
+    split_time: f64,
+}
+
+/// A patch to draw this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawPatch {
+    pub slot: u32,
+    pub id: PatchId,
+    pub frame: PatchFrame,
+    /// Patch centre (on the sea-level sphere) relative to the head.
+    pub center: Vec3,
+    /// Distance where the patch has fully become its parent's shape.
+    pub morph_end: f32,
+    /// 0 = still shaped like the parent, 1 = fully blended in.
+    pub fade: f32,
+    pub distance: f32,
+    pub min_h: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Request {
+    pub slot: u32,
+    pub id: PatchId,
+    pub frame: PatchFrame,
+}
+
+/// A view frustum relative to the head: points with dot(plane, p) >= 0 are inside.
+pub type Planes = [Vec4; 4];
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Stats {
+    pub drawn: u32,
+    pub resident: u32,
+    pub in_flight: u32,
+    pub requested: u32,
+    /// Visible patches drawn coarser than wanted because data was late.
+    pub late: u32,
+    pub evicted: u32,
+}
+
+pub struct Streamer {
+    cfg: Config,
+    radius: f64,
+    nodes: Vec<Node>,
+    free: Vec<u32>,
+    roots: [u32; 6],
+    frame_no: u64,
+    time: f64,
+    in_flight: usize,
+    paused: bool,
+    wanted: Vec<(f64, u32, u32)>,
+    pub draws: Vec<DrawPatch>,
+    pub requests: Vec<Request>,
+    pub stats: Stats,
+}
+
+struct Ctx<'a> {
+    /// Camera relative to the planet centre.
+    cam: DVec3,
+    cam_dir: DVec3,
+    cam_r: f64,
+    ahead: DVec3,
+    views: &'a [Planes],
+    horizon: f64,
+}
+
+impl Streamer {
+    pub fn new(cfg: Config, radius: f64, min_spacing: f64) -> Self {
+        let mut cfg = cfg;
+        let face = radius * std::f64::consts::FRAC_PI_2 / pvu_world::cube::GRID as f64;
+        cfg.max_level = cfg.max_level.min((face / min_spacing).log2().round() as u8);
+        let mut s = Self {
+            cfg,
+            radius,
+            nodes: Vec::with_capacity(cfg.slots as usize),
+            free: (0..cfg.slots).rev().collect(),
+            roots: [NONE; 6],
+            frame_no: 0,
+            time: 0.0,
+            in_flight: 0,
+            paused: false,
+            wanted: Vec::with_capacity(1024),
+            draws: Vec::with_capacity(1024),
+            requests: Vec::with_capacity(cfg.budget + 6),
+            stats: Stats::default(),
+        };
+        for _ in 0..cfg.slots {
+            s.nodes.push(Node {
+                id: PatchId::root(0),
+                frame: PatchFrame::new(PatchId::root(0)),
+                state: State::Free,
+                parent: NONE,
+                children: [NONE; 4],
+                min_h: 0.0,
+                max_h: 0.0,
+                last_used: 0,
+                split_frame: 0,
+                split_time: 0.0,
+            });
+        }
+        s
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+    /// While paused, nothing new is requested; patches already on their way still arrive.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Edge length of a patch in metres.
+    pub fn edge(&self, level: u8) -> f64 {
+        self.radius * std::f64::consts::FRAC_PI_2 / (1u64 << level) as f64
+    }
+    fn range(&self, level: u8) -> f64 {
+        self.cfg.range * self.edge(level)
+    }
+
+    /// Reports a finished patch with its height bounds.
+    pub fn complete(&mut self, slot: u32, min_h: f32, max_h: f32) {
+        let n = &mut self.nodes[slot as usize];
+        debug_assert_eq!(n.state, State::Pending);
+        n.state = State::Ready;
+        n.min_h = min_h;
+        n.max_h = max_h;
+        self.in_flight -= 1;
+    }
+
+    /// `cam`: head position relative to the planet centre. Fills `draws` and `requests`.
+    pub fn update(&mut self, cam: DVec3, velocity: DVec3, time: f64, views: &[Planes]) {
+        self.frame_no += 1;
+        self.time = time;
+        self.draws.clear();
+        self.requests.clear();
+        self.wanted.clear();
+        self.stats = Stats::default();
+
+        let cam_r = cam.length();
+        let horizon = (self.radius / cam_r.max(self.radius)).acos();
+        // Never look further ahead than the height allows to matter.
+        let step = (velocity * self.cfg.look_ahead).clamp_length_max((cam_r - self.radius).abs().max(50.0));
+        let ctx = Ctx { cam, cam_dir: cam / cam_r, cam_r, ahead: cam + step, views, horizon };
+
+        for face in 0..6 {
+            if self.roots[face] == NONE {
+                if self.paused {
+                    return;
+                }
+                self.roots[face] = self.alloc(PatchId::root(face as u8), NONE).expect("pool smaller than six roots");
+            }
+            let r = self.roots[face];
+            self.nodes[r as usize].last_used = self.frame_no;
+            if self.nodes[r as usize].state == State::Ready {
+                self.visit(r, &ctx, 1.0);
+            }
+        }
+        self.issue_requests();
+        // Near patches first, so hidden pixels are rejected early.
+        self.draws.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
+        self.stats.drawn = self.draws.len() as u32;
+        self.stats.resident = self.cfg.slots - self.free.len() as u32;
+        self.stats.in_flight = self.in_flight as u32;
+    }
+
+    /// (distance, closest direction) from `cam` to the patch's surface.
+    fn distance(&self, n: &Node, cam: DVec3) -> (f64, DVec3) {
+        let r = cam.length();
+        let (lo, hi) = (self.radius + n.min_h as f64, self.radius + n.max_h as f64);
+        match n.frame.closest_dir(cam / r) {
+            Some(d) => ((cam - d * r.clamp(lo, hi)).length() * 0.98, d),
+            None => {
+                let (c, rad) = self.sphere(n);
+                (((cam - c).length() - rad).max(0.0), n.frame.dir)
+            }
+        }
+    }
+
+    /// Bounding sphere relative to the planet centre.
+    fn sphere(&self, n: &Node) -> (DVec3, f64) {
+        let mid = self.radius + (n.min_h + n.max_h) as f64 * 0.5;
+        let half = (n.max_h - n.min_h) as f64 * 0.5;
+        // The corner furthest from the patch centre, seen from there.
+        let chord = (n.frame.dir_at(0.0, 0.0) - n.frame.dir)
+            .length()
+            .max((n.frame.dir_at(1.0, 1.0) - n.frame.dir).length())
+            .max((n.frame.dir_at(1.0, 0.0) - n.frame.dir).length())
+            .max((n.frame.dir_at(0.0, 1.0) - n.frame.dir).length());
+        (n.frame.dir * mid, chord * (mid + half) + half)
+    }
+
+    fn visible(&self, n: &Node, ctx: &Ctx, closest: DVec3) -> bool {
+        // Below the horizon: even the highest point is hidden by the sea-level sphere.
+        let top = (self.radius / (self.radius + n.max_h as f64)).acos();
+        let ang = closest.dot(ctx.cam_dir).clamp(-1.0, 1.0).acos();
+        if ang > ctx.horizon + top + 1e-4 {
+            return false;
+        }
+        if ctx.views.is_empty() {
+            return true;
+        }
+        let (c, r) = self.sphere(n);
+        let c = (c - ctx.cam).as_vec3().extend(1.0);
+        ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -(r as f32)))
+    }
+
+    fn visit(&mut self, i: u32, ctx: &Ctx, fade: f32) {
+        let n = &self.nodes[i as usize];
+        let (dist, closest) = self.distance(n, ctx.cam);
+        let vis = self.visible(n, ctx, closest);
+        let (level, id) = (n.id.level, n.id);
+        let child_range = self.range(level + 1);
+        let may_split = level < self.cfg.max_level;
+        let split = may_split && dist < child_range;
+        // Beyond the horizon nothing can come into view by turning the head.
+        let below = closest.dot(ctx.cam_dir).clamp(-1.0, 1.0).acos() > ctx.horizon + 0.35;
+        let soon = may_split && !below && (split || self.distance(n, ctx.ahead).0 < child_range * 1.08);
+
+        if split || soon {
+            let kids = self.nodes[i as usize].children;
+            let mut ready = true;
+            for (k, &c) in kids.iter().enumerate() {
+                if c == NONE {
+                    ready = false;
+                    let p = dist / child_range + if vis { 0.0 } else { 4.0 } + if split { 0.0 } else { 2.0 };
+                    self.wanted.push((p + level as f64 * 0.05, i, k as u32));
+                } else {
+                    let kid = &mut self.nodes[c as usize];
+                    kid.last_used = self.frame_no;
+                    ready &= kid.state == State::Ready;
+                }
+            }
+            if split && ready {
+                let n = &mut self.nodes[i as usize];
+                if n.split_frame + 1 != self.frame_no {
+                    n.split_time = self.time;
+                }
+                n.split_frame = self.frame_no;
+                let f = (((self.time - n.split_time) as f32) / self.cfg.fade).clamp(0.0, 1.0);
+                for c in kids {
+                    self.visit(c, ctx, f);
+                }
+                return;
+            }
+            if split && vis {
+                self.stats.late += 1;
+            }
+        }
+        if vis {
+            let n = &self.nodes[i as usize];
+            self.draws.push(DrawPatch {
+                slot: i,
+                id,
+                frame: n.frame,
+                center: (n.frame.dir * self.radius - ctx.cam).as_vec3(),
+                morph_end: if level == 0 { f32::MAX } else { self.range(level) as f32 },
+                fade,
+                distance: dist as f32,
+                min_h: n.min_h,
+            });
+        }
+        let _ = ctx.cam_r;
+    }
+
+    fn issue_requests(&mut self) {
+        let room = self.cfg.max_in_flight.saturating_sub(self.in_flight).min(self.cfg.budget);
+        if self.wanted.is_empty() || room == 0 || self.paused {
+            return;
+        }
+        let mut wanted = std::mem::take(&mut self.wanted);
+        wanted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        if self.free.len() < room {
+            self.evict(room * 4);
+        }
+        for &(_, parent, k) in wanted.iter().take(room) {
+            let id = self.nodes[parent as usize].id.child(k);
+            match self.alloc(id, parent) {
+                Some(c) => self.nodes[parent as usize].children[k as usize] = c,
+                None => break,
+            }
+        }
+        self.wanted = wanted;
+    }
+
+    fn alloc(&mut self, id: PatchId, parent: u32) -> Option<u32> {
+        let slot = self.free.pop()?;
+        let frame = PatchFrame::new(id);
+        let n = &mut self.nodes[slot as usize];
+        *n = Node {
+            id,
+            frame,
+            state: State::Pending,
+            parent,
+            children: [NONE; 4],
+            min_h: 0.0,
+            max_h: 0.0,
+            last_used: self.frame_no,
+            split_frame: 0,
+            split_time: 0.0,
+        };
+        self.requests.push(Request { slot, id, frame });
+        self.in_flight += 1;
+        self.stats.requested += 1;
+        Some(slot)
+    }
+
+    /// Frees the patches unused for longest. Only leaves go, so the tree stays whole.
+    fn evict(&mut self, count: usize) {
+        let now = self.frame_no;
+        let mut old: Vec<(u64, u32)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.state == State::Ready && n.last_used + 1 < now && n.parent != NONE && n.children == [NONE; 4])
+            .map(|(i, n)| (n.last_used, i as u32))
+            .collect();
+        old.sort_unstable();
+        for &(_, i) in old.iter().take(count) {
+            let p = self.nodes[i as usize].parent;
+            for c in &mut self.nodes[p as usize].children {
+                if *c == i {
+                    *c = NONE;
+                }
+            }
+            self.nodes[i as usize].state = State::Free;
+            self.free.push(i);
+            self.stats.evicted += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const R: f64 = 200_000.0;
+
+    fn settle(s: &mut Streamer, cam: DVec3) {
+        for f in 0..400 {
+            s.update(cam, DVec3::ZERO, f as f64, &[]);
+            let r: Vec<_> = s.requests.iter().map(|r| r.slot).collect();
+            let idle = r.is_empty();
+            for slot in r {
+                s.complete(slot, 0.0, 2000.0);
+            }
+            if idle && s.stats.late == 0 && f > 3 {
+                return;
+            }
+        }
+        panic!("never settled: {:?}", s.stats);
+    }
+
+    #[test]
+    fn covers_visible_surface_exactly_once() {
+        let mut s = Streamer::new(Config::default(), R, 0.3);
+        let cam = DVec3::new(0.3, 0.5, 0.9).normalize() * (R + 500.0);
+        settle(&mut s, cam);
+        // Sample points within the horizon: each lies in exactly one drawn patch.
+        let up = cam.normalize();
+        let side = up.any_orthonormal_vector();
+        for i in 0..500 {
+            let a = i as f64 * 0.7;
+            let d = (i as f64 / 500.0).powi(3) * 0.06;
+            let p = (up + (side * a.cos() + up.cross(side) * a.sin()) * d).normalize();
+            let hits = s.draws.iter().filter(|q| q.frame.closest_dir(p).is_some_and(|c| (c - p).length() < 1e-12)).count();
+            assert!((1..=2).contains(&hits), "{hits} patches at {i}"); // 2 only on a shared edge
+        }
+    }
+
+    #[test]
+    fn neighbours_differ_by_at_most_one_level_when_settled() {
+        let mut s = Streamer::new(Config::default(), R, 0.3);
+        settle(&mut s, DVec3::new(0.2, 0.9, 0.35).normalize() * (R + 50.0));
+        let find = |p: DVec3| s.draws.iter().find(|q| q.frame.closest_dir(p).is_some_and(|c| (c - p).length() < 1e-9)).map(|q| q.id.level);
+        for q in &s.draws {
+            for (a, b) in [(-0.01, 0.5), (1.01, 0.5), (0.5, -0.01), (0.5, 1.01)] {
+                if let Some(l) = find(q.frame.dir_at(a, b)) {
+                    assert!((l as i32 - q.id.level as i32).abs() <= 1, "{:?} next to level {l}", q.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pool_never_overflows_in_fast_flight() {
+        let mut s = Streamer::new(Config { slots: 1200, ..Default::default() }, R, 0.3);
+        let mut queue = std::collections::VecDeque::new();
+        for f in 0..3000 {
+            let a = f as f64 * 4e-5;
+            let alt = 800.0 + 700.0 * (f as f64 * 0.01).sin();
+            let cam = DVec3::new(a.cos(), 0.2, a.sin()).normalize() * (R + alt);
+            s.update(cam, DVec3::new(-a.sin(), 0.0, a.cos()) * 700.0, f as f64 / 90.0, &[]);
+            queue.push_back(s.requests.iter().map(|r| r.slot).collect::<Vec<_>>());
+            if queue.len() > 3 {
+                for slot in queue.pop_front().unwrap() {
+                    s.complete(slot, 0.0, 100.0);
+                }
+            }
+            assert!(s.stats.requested as usize <= s.cfg.budget + 6);
+            assert!(s.stats.resident <= 1200);
+        }
+        assert!(s.stats.drawn > 20);
+    }
+}

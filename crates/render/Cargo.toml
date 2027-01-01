@@ -1,0 +1,13 @@
+[package]
+name = "pvu-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true
+pvu-world.workspace = true
+pvu-stream.workspace = true
+log = "0.4"

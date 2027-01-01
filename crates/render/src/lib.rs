@@ -1,0 +1,656 @@
+//! Draws a frame description for any number of eyes. Owns all GPU memory; nothing is
+//! allocated after start-up except when the render size changes.
+mod gpu;
+mod pipelines;
+mod uniforms;
+
+use bytemuck::Zeroable;
+use glam::{DVec3, Mat4, Vec3, Vec4};
+use pipelines::{Gen, Pipelines};
+use pvu_stream::{DrawPatch, Request, MORPH_START};
+use pvu_world::cube::GRID;
+use pvu_world::noise::OctaveBase;
+use pvu_world::system::{Body, Kind, System};
+use pvu_world::terrain::{self, Vertex, OCTAVES, PATCH_VERTS, SIDE};
+use std::sync::{Arc, Mutex};
+pub use uniforms::*;
+
+pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const MAX_DRAWS: usize = 1024;
+pub const MAX_BODIES: usize = 8;
+pub const MAX_EYES: usize = 2;
+pub const MAX_BATCH: usize = 32;
+const STARS: u32 = 6000;
+const READBACKS: usize = 8;
+const VIEW_STRIDE: u64 = 256;
+/// GPU stages that report their time, when the device supports timestamps.
+pub const STAGES: [&str; 4] = ["generate", "atmosphere", "left eye", "right eye"];
+
+/// Implementation choices that can be switched while running. See docs/EXPERIMENTS.md.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Variants {
+    /// Generate patches on the GPU (true) or with the CPU reference (false).
+    pub gpu_generation: bool,
+    /// Evaluate haze per pixel instead of per vertex.
+    pub haze_per_pixel: bool,
+    /// Hide hairline gaps between patches with skirts.
+    pub skirts: bool,
+    pub debug_levels: bool,
+}
+impl Default for Variants {
+    fn default() -> Self {
+        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, debug_levels: false }
+    }
+}
+impl Variants {
+    /// Parses `key=value` pairs, separated by commas. Returns unknown parts.
+    pub fn apply(&mut self, text: &str) -> Vec<String> {
+        let mut bad = Vec::new();
+        for part in text.split(',').filter(|p| !p.is_empty()) {
+            match part {
+                "gen=gpu" => self.gpu_generation = true,
+                "gen=cpu" => self.gpu_generation = false,
+                "haze=pixel" => self.haze_per_pixel = true,
+                "haze=vertex" => self.haze_per_pixel = false,
+                "skirts=on" => self.skirts = true,
+                "skirts=off" => self.skirts = false,
+                "levels=on" => self.debug_levels = true,
+                "levels=off" => self.debug_levels = false,
+                _ => bad.push(part.to_string()),
+            }
+        }
+        bad
+    }
+}
+
+/// One eye: where to draw, and its projection relative to the head.
+pub struct Eye<'a> {
+    pub target: &'a wgpu::TextureView,
+    pub view: EyeView,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EyeView {
+    /// Reversed-Z, infinite far plane, head-relative.
+    pub view_proj: Mat4,
+    pub offset: Vec3,
+}
+
+impl EyeView {
+    /// `tan`: tangents of the half angles left, right, down, up (left and down negative).
+    pub fn new(rotation: glam::Quat, offset: Vec3, tan: [f32; 4], near: f32) -> Self {
+        let [l, r, b, t] = tan;
+        let proj = Mat4::from_cols(
+            Vec4::new(2.0 / (r - l), 0.0, 0.0, 0.0),
+            Vec4::new(0.0, 2.0 / (t - b), 0.0, 0.0),
+            Vec4::new((r + l) / (r - l), (t + b) / (t - b), 0.0, -1.0),
+            Vec4::new(0.0, 0.0, near, 0.0),
+        );
+        let view = Mat4::from_rotation_translation(rotation, offset).inverse();
+        Self { view_proj: proj * view, offset }
+    }
+
+    /// Side planes for culling, head-relative and normalised.
+    pub fn planes(&self) -> [Vec4; 4] {
+        let m = self.view_proj;
+        let (x, y, w) = (m.row(0), m.row(1), m.row(3));
+        [w + x, w - x, w + y, w - y].map(|p| p / p.truncate().length())
+    }
+}
+
+/// Everything the renderer needs to know about one moment.
+pub struct Frame<'a> {
+    /// Head position in the system, metres from the sun.
+    pub head: DVec3,
+    pub time: f64,
+    pub system: &'a System,
+    /// The body with terrain and atmosphere, if any is near.
+    pub active: Option<usize>,
+    pub draws: &'a [DrawPatch],
+    pub requests: &'a [Request],
+    pub exposure: f32,
+}
+
+struct Readback {
+    buf: wgpu::Buffer,
+    slots: Vec<u32>,
+    state: Arc<Mutex<MapState>>,
+    frame: u64,
+}
+#[derive(PartialEq, Clone, Copy)]
+enum MapState {
+    Idle,
+    Waiting,
+    Done,
+}
+
+struct Timing {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    ring: Vec<(wgpu::Buffer, Arc<Mutex<MapState>>)>,
+    period: f32,
+}
+
+struct Targets {
+    size: (u32, u32),
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+}
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    p: Pipelines,
+    gen: Gen,
+    globals: wgpu::Buffer,
+    views: wgpu::Buffer,
+    bodies: wgpu::Buffer,
+    draws: wgpu::Buffer,
+    pool: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_counts: (u32, u32),
+    frame_bg: wgpu::BindGroup,
+    /// For the passes that write the lookup tables the main group reads.
+    lut_bg: [wgpu::BindGroup; 2],
+    lut_out: [wgpu::BindGroup; 2],
+    view_bg: wgpu::BindGroup,
+    terrain_bg: wgpu::BindGroup,
+    targets: Option<Targets>,
+    readbacks: Vec<Readback>,
+    completed: Vec<(u32, f32, f32)>,
+    timing: Option<Timing>,
+    gpu_ms: [f32; 4],
+    active: Option<usize>,
+    frame_no: u64,
+    cloud_altitude: f32,
+    scratch_draws: Vec<GpuPatch>,
+    cpu_patch: Vec<Vertex>,
+    pub variants: Variants,
+    pub stats: RenderStats,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct RenderStats {
+    pub patches: u32,
+    /// Triangles submitted for all eyes.
+    pub triangles: u32,
+    pub draw_calls: u32,
+    pub generated: u32,
+}
+
+/// Limits and features the engine asks for.
+pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    let wanted = wgpu::Features::TIMESTAMP_QUERY;
+    wgpu::DeviceDescriptor {
+        label: Some("pvu"),
+        required_features: adapter.features() & wanted,
+        required_limits: wgpu::Limits::default(),
+        ..Default::default()
+    }
+}
+
+impl Renderer {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, samples: u32, slots: u32, system: &System) -> Self {
+        let p = Pipelines::new(device, format, samples);
+        let gen = Gen::new(device, slots);
+        let tex = gpu::Textures::new(device, queue);
+
+        let uniform = |label, size| gpu::buffer(device, label, size, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let globals = uniform("globals", size_of::<Globals>() as u64);
+        let views = uniform("views", VIEW_STRIDE * MAX_EYES as u64);
+        let bodies = uniform("bodies", (size_of::<GpuBody>() * MAX_BODIES) as u64);
+        let draws = gpu::buffer(device, "draws", (size_of::<GpuPatch>() * MAX_DRAWS) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let pool = gen.pool.clone();
+        let (index_data, grid_count) = grid_indices();
+        let indices = gpu::buffer(device, "indices", (index_data.len() * 2) as u64, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST);
+        queue.write_buffer(&indices, 0, bytemuck::cast_slice(&index_data));
+
+        let frame_group = |trans: &wgpu::TextureView, sky: &wgpu::TextureView, air: &wgpu::TextureView| {
+            use wgpu::BindingResource::{Sampler, TextureView};
+            gpu::group(device, "frame", &p.frame_layout, &[
+                globals.as_entire_binding(),
+                Sampler(&tex.linear),
+                Sampler(&tex.repeat),
+                TextureView(trans),
+                TextureView(sky),
+                TextureView(air),
+                TextureView(&tex.clouds),
+                TextureView(&tex.tile),
+                TextureView(&tex.space),
+                TextureView(&tex.bodies),
+                bodies.as_entire_binding(),
+            ])
+        };
+        let frame_bg = frame_group(&tex.transmittance, &tex.sky, &tex.air);
+        let lut_bg = [
+            frame_group(&tex.dummy_2d, &tex.dummy_2d, &tex.dummy_3d),
+            frame_group(&tex.transmittance, &tex.dummy_2d, &tex.dummy_3d),
+        ];
+        // A texture cannot be read and written in one dispatch, so each step sees stand-ins for the rest.
+        let lut_out = [[&tex.transmittance, &tex.dummy_out_2d, &tex.dummy_out_3d], [&tex.dummy_out_2d, &tex.sky, &tex.air]]
+            .map(|v| gpu::group(device, "lut out", &p.lut_layout, &v.map(wgpu::BindingResource::TextureView)));
+        let view_bg = gpu::group(device, "view", &p.view_layout, &[wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &views,
+            offset: 0,
+            size: wgpu::BufferSize::new(size_of::<GpuView>() as u64),
+        })]);
+        let terrain_bg = gpu::group(device, "terrain", &p.terrain_layout, &[draws.as_entire_binding(), pool.as_entire_binding()]);
+
+        gpu::bake(device, queue, &tex, system);
+
+        let readbacks = (0..READBACKS)
+            .map(|_| Readback {
+                buf: gpu::buffer(device, "bounds readback", (MAX_BATCH * 8) as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
+                slots: Vec::with_capacity(MAX_BATCH),
+                state: Arc::new(Mutex::new(MapState::Idle)),
+                frame: 0,
+            })
+            .collect();
+        let timing = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timing {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 8 }),
+            resolve: gpu::buffer(device, "timestamps", 256, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            ring: (0..4)
+                .map(|_| (gpu::buffer(device, "timestamps readback", 64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST), Arc::new(Mutex::new(MapState::Idle))))
+                .collect(),
+            period: queue.get_timestamp_period(),
+        });
+
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            format,
+            samples,
+            p,
+            gen,
+            globals,
+            views,
+            bodies,
+            draws,
+            pool,
+            indices,
+            index_counts: (grid_count, index_data.len() as u32),
+            frame_bg,
+            lut_bg,
+            lut_out,
+            view_bg,
+            terrain_bg,
+            targets: None,
+            readbacks,
+            completed: Vec::with_capacity(64),
+            timing,
+            gpu_ms: [0.0; 4],
+            active: None,
+            frame_no: 0,
+            cloud_altitude: 4200.0,
+            scratch_draws: Vec::with_capacity(MAX_DRAWS),
+            cpu_patch: vec![Vertex::zeroed(); PATCH_VERTS],
+            variants: Variants::default(),
+            stats: RenderStats::default(),
+        }
+    }
+
+    /// Patches that finished generating: (slot, lowest, highest). Call once per frame, before streaming.
+    /// Patches are held back for at least two frames so replays stay repeatable on fast devices.
+    pub fn poll_completed(&mut self, wait: bool) -> std::vec::Drain<'_, (u32, f32, f32)> {
+        for r in &mut self.readbacks {
+            if r.slots.is_empty() || r.frame + 2 > self.frame_no + 1 {
+                continue;
+            }
+            if wait && *r.state.lock().unwrap() == MapState::Waiting {
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            let mut st = r.state.lock().unwrap();
+            if *st == MapState::Done {
+                {
+                    let data = r.buf.slice(..).get_mapped_range().expect("mapped");
+                    let b: &[i32] = bytemuck::cast_slice(&data);
+                    for (i, &slot) in r.slots.iter().enumerate().filter(|(_, s)| **s != u32::MAX) {
+                        self.completed.push((slot, b[i * 2] as f32 / 8.0, b[i * 2 + 1] as f32 / 8.0));
+                    }
+                }
+                r.buf.unmap();
+                r.slots.clear();
+                *st = MapState::Idle;
+            }
+        }
+        self.completed.drain(..)
+    }
+
+    /// Drops results that are still on their way, for example after leaving a planet.
+    pub fn forget_in_flight(&mut self) {
+        for r in &mut self.readbacks {
+            if !r.slots.is_empty() {
+                r.slots.iter_mut().for_each(|s| *s = u32::MAX);
+            }
+        }
+    }
+
+    /// True when a new batch can be submitted this frame.
+    pub fn can_generate(&self) -> bool {
+        !self.variants.gpu_generation || self.readbacks.iter().any(|r| r.slots.is_empty())
+    }
+
+    /// Milliseconds per stage of a recent frame, if the device can measure them.
+    pub fn gpu_times(&mut self) -> Option<[f32; 4]> {
+        let t = self.timing.as_ref()?;
+        for (buf, state) in &t.ring {
+            let mut st = state.lock().unwrap();
+            if *st == MapState::Done {
+                {
+                    let data = buf.slice(..).get_mapped_range().expect("mapped");
+                    let q: &[u64] = bytemuck::cast_slice(&data);
+                    for i in 0..4 {
+                        self.gpu_ms[i] = q[i * 2 + 1].saturating_sub(q[i * 2]) as f32 * t.period / 1e6;
+                    }
+                }
+                buf.unmap();
+                *st = MapState::Idle;
+            }
+        }
+        Some(self.gpu_ms)
+    }
+
+    pub fn render(&mut self, frame: &Frame, size: (u32, u32), eyes: &[Eye]) {
+        assert!(eyes.len() <= MAX_EYES);
+        self.frame_no += 1;
+        self.stats = RenderStats::default();
+        self.ensure_targets(size);
+        let body = frame.active.map(|i| &frame.system.bodies[i]);
+        let new_planet = self.active != frame.active;
+        self.active = frame.active;
+        if let (true, Some(b)) = (new_planet, body) {
+            self.gen.set_shape(&self.queue, &b.shape);
+        }
+
+        self.write_uniforms(frame, body, eyes);
+        let others = self.write_bodies(frame);
+
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let pending = match body {
+            Some(b) if !frame.requests.is_empty() => self.generate(&mut enc, b, frame.requests),
+            _ => None,
+        };
+        if body.is_some() {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("atmosphere"), timestamp_writes: self.stamp(1) });
+            if new_planet {
+                pass.set_bind_group(1, &self.lut_out[0], &[]);
+                pass.set_bind_group(0, &self.lut_bg[0], &[]);
+                pass.set_pipeline(&self.p.transmittance);
+                pass.dispatch_workgroups(gpu::TRANS.0.div_ceil(8), gpu::TRANS.1.div_ceil(8), 1);
+            }
+            pass.set_bind_group(1, &self.lut_out[1], &[]);
+            pass.set_bind_group(0, &self.lut_bg[1], &[]);
+            pass.set_pipeline(&self.p.sky_view);
+            pass.dispatch_workgroups(gpu::SKY.0.div_ceil(8), gpu::SKY.1.div_ceil(8), 1);
+            pass.set_pipeline(&self.p.air);
+            pass.dispatch_workgroups(gpu::AIR.0.div_ceil(8), gpu::AIR.1.div_ceil(8), 1);
+        }
+        for (i, eye) in eyes.iter().enumerate() {
+            self.draw_eye(&mut enc, i, eye, frame, body, others);
+        }
+        let stamps = self.resolve_timing(&mut enc);
+        self.queue.submit([enc.finish()]);
+        if let Some(i) = pending {
+            map(&self.readbacks[i].buf, &self.readbacks[i].state);
+        }
+        if let (Some(i), Some(t)) = (stamps, &self.timing) {
+            map(&t.ring[i].0, &t.ring[i].1);
+        }
+    }
+
+    fn stamp(&self, stage: u32) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        self.timing.as_ref().map(|t| wgpu::ComputePassTimestampWrites {
+            query_set: &t.set,
+            beginning_of_pass_write_index: Some(stage * 2),
+            end_of_pass_write_index: Some(stage * 2 + 1),
+        })
+    }
+
+    fn resolve_timing(&self, enc: &mut wgpu::CommandEncoder) -> Option<usize> {
+        let t = self.timing.as_ref()?;
+        let i = t.ring.iter().position(|(_, s)| *s.lock().unwrap() == MapState::Idle)?;
+        enc.resolve_query_set(&t.set, 0..8, &t.resolve, 0);
+        enc.copy_buffer_to_buffer(&t.resolve, 0, &t.ring[i].0, 0, 64);
+        Some(i)
+    }
+
+    fn generate(&mut self, enc: &mut wgpu::CommandEncoder, body: &Body, requests: &[Request]) -> Option<usize> {
+        self.stats.generated = requests.len() as u32;
+        if !self.variants.gpu_generation {
+            for r in requests {
+                let (lo, hi) = terrain::generate_patch(&body.shape, body.seed, &r.frame, &mut self.cpu_patch);
+                let offset = r.slot as u64 * (PATCH_VERTS * size_of::<Vertex>()) as u64;
+                self.queue.write_buffer(&self.pool, offset, bytemuck::cast_slice(&self.cpu_patch));
+                self.completed.push((r.slot, lo, hi));
+            }
+            return None;
+        }
+        assert!(requests.len() <= MAX_BATCH);
+        let i = self.readbacks.iter().position(|r| r.slots.is_empty()).expect("check can_generate first");
+        let n = requests.len();
+        let mut oct = Vec::<OctaveBase>::with_capacity(n * OCTAVES);
+        let mut inputs = Vec::<GpuGenPatch>::with_capacity(n);
+        for r in requests {
+            oct.extend(terrain::octave_bases(r.frame.dir * body.radius(), body.seed, body.shape.scale));
+            inputs.push(GpuGenPatch::new(r));
+        }
+        self.queue.write_buffer(&self.gen.octaves, 0, bytemuck::cast_slice(&oct));
+        self.queue.write_buffer(&self.gen.inputs, 0, bytemuck::cast_slice(&inputs));
+        self.queue.write_buffer(&self.gen.bounds, 0, bytemuck::cast_slice(&[[i32::MAX, i32::MIN]; MAX_BATCH]));
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("generate"), timestamp_writes: self.stamp(0) });
+            pass.set_bind_group(0, &self.gen.group, &[]);
+            pass.set_pipeline(&self.gen.heights);
+            pass.dispatch_workgroups(5, 5, n as u32);
+            pass.set_pipeline(&self.gen.finish);
+            pass.dispatch_workgroups(5, 5, n as u32);
+        }
+        let r = &mut self.readbacks[i];
+        enc.copy_buffer_to_buffer(&self.gen.bounds, 0, &r.buf, 0, r.buf.size());
+        r.slots.extend(requests.iter().map(|q| q.slot));
+        r.frame = self.frame_no;
+        *r.state.lock().unwrap() = MapState::Waiting;
+        Some(i)
+    }
+
+    fn write_uniforms(&mut self, frame: &Frame, body: Option<&Body>, eyes: &[Eye]) {
+        let mut g = Globals::zeroed();
+        g.time = [(frame.time % 1e5) as f32, frame.exposure, (self.format.remove_srgb_suffix() == self.format) as u32 as f32, self.variants.haze_per_pixel as u32 as f32];
+        g.opts = [MORPH_START, 0.0, self.variants.debug_levels as u32 as f32, 0.0009];
+        g.sun_pos = (-frame.head).as_vec3().extend(0.0).to_array();
+        let sun = (-frame.head).normalize();
+        let sun_cos = (1.0 - (frame.system.sun_radius / frame.head.length()).powi(2)).sqrt() as f32;
+        g.sun = sun.as_vec3().extend(sun_cos).to_array();
+        g.up = [0.0, 1.0, 0.0, 0.0];
+        if let Some(b) = body {
+            let (a, r) = (&b.atmosphere, b.radius());
+            let rel = b.position - frame.head;
+            let dist = rel.length();
+            let up = -rel / dist;
+            // Under the sea-level sphere the sky maths has no horizon; stay just above it.
+            let alt = (dist - r).max(2.0);
+            let sun_b = (-b.position).normalize();
+            let flat = sun_b - up * sun_b.dot(up);
+            let flat = if flat.length() > 1e-6 { flat.normalize() } else { up.any_orthonormal_vector() };
+            let rr = r + alt;
+            let top = r + a.thickness as f64;
+            g.sun = sun_b.as_vec3().extend(sun_cos).to_array();
+            g.planet = rel.as_vec3().extend(r as f32).to_array();
+            g.up = up.as_vec3().extend(alt as f32).to_array();
+            g.sun_h = flat.as_vec3().extend(a.clouds).to_array();
+            let pi = std::f64::consts::PI;
+            g.horizon = [
+                (pi - (r / rr).asin()) as f32,
+                if rr > top { (pi - (top / rr).asin()) as f32 } else { 0.0 },
+                0.0,
+                1.0,
+            ];
+            g.rayleigh = a.rayleigh.extend(a.rayleigh_height).to_array();
+            g.mie = [a.mie, a.mie_height, a.thickness, self.cloud_altitude];
+            let tint = a.rayleigh / a.rayleigh.max_element();
+            g.ambient = (Vec3::splat(0.35).lerp(tint, 0.65) * 1.15).extend(0.0).to_array();
+            let p = &b.palette;
+            g.pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
+        }
+        self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        for (i, e) in eyes.iter().enumerate() {
+            let v = GpuView { view_proj: e.view.view_proj.to_cols_array(), eye: e.view.offset.extend(0.0).to_array() };
+            self.queue.write_buffer(&self.views, i as u64 * VIEW_STRIDE, bytemuck::bytes_of(&v));
+        }
+        self.scratch_draws.clear();
+        self.scratch_draws.extend(frame.draws.iter().take(MAX_DRAWS).map(GpuPatch::new));
+        self.stats.patches = self.scratch_draws.len() as u32;
+        if !self.scratch_draws.is_empty() {
+            self.queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(&self.scratch_draws));
+        }
+    }
+
+    /// Every body except the active one, farthest first. Ringed bodies come last. Returns (bodies, ringed).
+    fn write_bodies(&mut self, frame: &Frame) -> (u32, u32) {
+        let mut list: Vec<usize> = (0..frame.system.bodies.len()).filter(|i| Some(*i) != frame.active).take(MAX_BODIES).collect();
+        let key = |i: &usize| {
+            let b = &frame.system.bodies[*i];
+            (b.rings.is_some(), -(b.position - frame.head).length())
+        };
+        list.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+        let mut out = [GpuBody::zeroed(); MAX_BODIES];
+        for (o, &i) in out.iter_mut().zip(&list) {
+            *o = GpuBody::new(&frame.system.bodies[i], i as u32, frame.head);
+        }
+        self.queue.write_buffer(&self.bodies, 0, bytemuck::cast_slice(&out));
+        let ringed = list.iter().filter(|i| frame.system.bodies[**i].rings.is_some()).count();
+        (list.len() as u32, ringed as u32)
+    }
+
+    fn draw_eye(&mut self, enc: &mut wgpu::CommandEncoder, i: usize, eye: &Eye, frame: &Frame, body: Option<&Body>, (bodies, ringed): (u32, u32)) {
+        let t = self.targets.as_ref().unwrap();
+        let (view, resolve) = if self.samples > 1 { (&t.color, Some(eye.target)) } else { (eye.target, None) };
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(STAGES[2 + i]),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: resolve,
+                // The sky covers every pixel; multisample data never leaves tile memory.
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: if self.samples > 1 { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store } },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &t.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: self.timing.as_ref().map(|t| wgpu::RenderPassTimestampWrites {
+                query_set: &t.set,
+                beginning_of_pass_write_index: Some(4 + i as u32 * 2),
+                end_of_pass_write_index: Some(5 + i as u32 * 2),
+            }),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let s = &mut self.stats;
+        pass.set_bind_group(0, &self.frame_bg, &[]);
+        pass.set_bind_group(1, &self.view_bg, &[(i as u64 * VIEW_STRIDE) as u32]);
+        if body.is_some() && !self.scratch_draws.is_empty() {
+            let n = if self.variants.skirts { self.index_counts.1 } else { self.index_counts.0 };
+            pass.set_pipeline(&self.p.terrain);
+            pass.set_bind_group(2, &self.terrain_bg, &[]);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..n, 0, 0..self.scratch_draws.len() as u32);
+            s.triangles += n / 3 * self.scratch_draws.len() as u32;
+            s.draw_calls += 1;
+        }
+        pass.set_pipeline(&self.p.body);
+        pass.draw(0..6 * 24 * 24 * 6, 0..bodies);
+        s.triangles += 6 * 24 * 24 * 2 * bodies;
+        pass.set_pipeline(&self.p.sky);
+        pass.draw(0..36, 0..1);
+        pass.set_pipeline(&self.p.star);
+        pass.draw(0..6, 0..STARS);
+        s.triangles += STARS * 2;
+        s.draw_calls += 3;
+        if ringed > 0 {
+            pass.set_pipeline(&self.p.ring);
+            pass.draw(0..128 * 6, bodies - ringed..bodies);
+            s.draw_calls += 1;
+        }
+        if body.is_some_and(|b| b.atmosphere.clouds > 0.0 && b.kind == Kind::Terrain) {
+            pass.set_pipeline(&self.p.cloud);
+            pass.draw(0..6 * 64 * 64 * 6, 0..1);
+            s.triangles += 6 * 64 * 64 * 2;
+            s.draw_calls += 1;
+        }
+        let _ = frame;
+    }
+
+    fn ensure_targets(&mut self, size: (u32, u32)) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        let make = |format, usage| {
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("target"),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: self.samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&Default::default())
+        };
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        self.targets = Some(Targets { size, color: make(self.format, usage), depth: make(DEPTH, usage) });
+    }
+
+    /// The patch pool, for tests that compare it with the CPU reference.
+    pub fn pool(&self) -> &wgpu::Buffer {
+        &self.pool
+    }
+}
+
+fn map(buf: &wgpu::Buffer, state: &Arc<Mutex<MapState>>) {
+    *state.lock().unwrap() = MapState::Waiting;
+    let s = state.clone();
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        *s.lock().unwrap() = if r.is_ok() { MapState::Done } else { MapState::Waiting };
+    });
+}
+
+/// Shared index buffer: the grid first, then the skirts.
+fn grid_indices() -> (Vec<u16>, u32) {
+    let (n, side) = (GRID as u16, SIDE as u16);
+    let mut v = Vec::new();
+    // Narrow columns keep recently used vertices in the GPU's cache.
+    for strip in (0..n).step_by(8) {
+        for j in 0..n {
+            for i in strip..strip + 8 {
+                let a = j * side + i;
+                let (b, c, d) = (a + 1, a + side, a + side + 1);
+                v.extend([a, b, d, a, d, c]);
+            }
+        }
+    }
+    let grid = v.len() as u32;
+    let base = side * side;
+    for e in 0..n {
+        for (k, (a, b), flip) in [
+            (0, (e, e + 1), false),
+            (1, (n * side + e, n * side + e + 1), true),
+            (2, (e * side, (e + 1) * side), true),
+            (3, (e * side + n, (e + 1) * side + n), false),
+        ] {
+            let (sa, sb) = (base + k * side + e, base + k * side + e + 1);
+            if flip {
+                v.extend([a, b, sb, a, sb, sa]);
+            } else {
+                v.extend([a, sb, b, a, sa, sb]);
+            }
+        }
+    }
+    (v, grid)
+}

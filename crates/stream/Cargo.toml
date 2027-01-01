@@ -1,0 +1,9 @@
+[package]
+name = "pvu-stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+pvu-world.workspace = true
