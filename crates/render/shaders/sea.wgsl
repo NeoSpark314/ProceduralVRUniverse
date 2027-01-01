@@ -3,7 +3,7 @@
 const SEA_SPOKES = 160u;
 const SEA_RINGS = 88u;
 const TILE_FAR = 47000.0;
-struct SeaV { @builtin(position) pos: vec4f, @location(0) rel: vec3f }
+struct SeaV { @builtin(position) pos: vec4f, @location(0) rel: vec3f, @location(1) pile: vec4f }
 
 @vertex
 fn sea_vs(@builtin(vertex_index) vi: u32) -> SeaV {
@@ -27,10 +27,12 @@ fn sea_vs(@builtin(vertex_index) vi: u32) -> SeaV {
     let step_m = phi * R * 0.08;
     let h = billow_height(P, w, step_m);
     let ground = flat_dir * (R * s) - up * (2.0 * R * half * half + alt - g.sea.x);
-    let pile = piles(ground).w;
+    let around = piles(ground);
+    let pile = around.w;
     let cover = smoothstep(0.42, 0.60, sea_cover(n) + pile * 0.65);
     let H = g.sea.x + sea_shape(h, pile) - (1.0 - cover) * 1700.0;
     var o: SeaV;
+    o.pile = around;
     o.rel = flat_dir * ((R + H) * s) + up * (H - alt - (R + H) * 2.0 * half * half);
     o.pos = view.view_proj * vec4f(o.rel, 1.0);
     return o;
@@ -43,8 +45,12 @@ fn sea_fs(i: SeaV) -> @location(0) vec4f {
     let dist = length(i.rel);
     let dir = i.rel / dist;
     let sun = g.sun.xyz;
+    let pile = i.pile;
+    let base = sea_cover(up) + pile.w * 0.65;
     let w = sides(up);
     let px = max(length(dpdx(P)), length(dpdy(P)));
+    // Open sky and ground between the clouds: nothing to read or light.
+    if (base < 0.39) { discard; }
     // Light uses blurred heaps: soft cloud, not cracked plaster. Fine detail only frays the edge.
     // From far away a wider tile takes over, so no pattern repeats.
     let far = smoothstep(20000.0, 90000.0, dist);
@@ -55,8 +61,7 @@ fn sea_fs(i: SeaV) -> @location(0) vec4f {
         b = billow_at(P, w, TILE_B, max(log2(px / TILE_B * 512.0) + 0.7, 3.3));
     }
     if (far > 0.0) { wide = billow_at(P, w, TILE_FAR, max(log2(px / TILE_FAR * 512.0), 0.0) + 1.0); }
-    let pile = piles(i.rel);
-    let edge = sea_cover(up) + pile.w * 0.65 + (a.height - 0.5) * 0.10 + (b.height - 0.5) * 0.05;
+    let edge = base + (a.height - 0.5) * 0.10 + (b.height - 0.5) * 0.05;
     // Seen from orbit, unlit cloud would only fray the dark rim of the planet.
     let night = mix(1.0, smoothstep(-0.01, 0.07, dot(up, sun)), smoothstep(60000.0, 110000.0, dist));
     let alpha = smoothstep(0.47, 0.515, edge) * smoothstep(50.0, 520.0, dist) * night;
