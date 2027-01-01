@@ -51,7 +51,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { seed: 1, stream: Config::default(), samples: 4, variants: Variants::default(), deterministic: false }
+        Self { seed: 39, stream: Config::default(), samples: 4, variants: Variants::default(), deterministic: false }
     }
 }
 

@@ -26,7 +26,7 @@ impl OctaveBase {
     }
 }
 
-fn hash(c: IVec3) -> u32 {
+pub fn hash(c: IVec3) -> u32 {
     let mut h = (c.x as u32).wrapping_mul(1597334677) ^ (c.y as u32).wrapping_mul(3812015801) ^ (c.z as u32).wrapping_mul(2798796415);
     h = (h ^ (h >> 16)).wrapping_mul(0x7feb352d);
     h ^ (h >> 15)

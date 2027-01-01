@@ -16,6 +16,8 @@ const SPACE_RES: u32 = 256;
 const BODY_RES: u32 = 256;
 const BODY_MIPS: u32 = 6;
 const TILE_RES: u32 = 256;
+const CARD_RES: u32 = 256;
+const CARD_MIPS: u32 = 5;
 
 pub fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
@@ -55,12 +57,14 @@ pub struct Textures {
     pub clouds: wgpu::TextureView,
     pub tile: wgpu::TextureView,
     pub space: wgpu::TextureView,
+    pub cards: wgpu::TextureView,
     pub bodies: wgpu::TextureView,
     pub dummy_2d: wgpu::TextureView,
     pub dummy_3d: wgpu::TextureView,
     pub dummy_out_2d: wgpu::TextureView,
     pub dummy_out_3d: wgpu::TextureView,
     clouds_tex: wgpu::Texture,
+    cards_tex: wgpu::Texture,
     space_tex: wgpu::Texture,
     bodies_tex: wgpu::Texture,
 }
@@ -98,6 +102,7 @@ impl Textures {
         let clouds_tex = tex("clouds", (CLOUD_RES, CLOUD_RES, 6), false, 1, F::Rgba8Unorm, lut);
         let space_tex = tex("space", (SPACE_RES, SPACE_RES, 6), false, 1, F::Rgba8Unorm, lut);
         let bodies_tex = tex("bodies", (BODY_RES, BODY_RES, 6 * MAX_BODIES as u32), false, BODY_MIPS, F::Rgba8Unorm, lut);
+        let cards_tex = tex("cloud cards", (CARD_RES, CARD_RES, 6), false, CARD_MIPS, F::Rgba8Unorm, lut);
         let tile = tex("tile", (TILE_RES, TILE_RES, 1), false, TILE_RES.ilog2() + 1, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
         fill_tile(queue, &tile);
         Self {
@@ -109,12 +114,14 @@ impl Textures {
             clouds: view(&clouds_tex, D::Cube),
             tile: view(&tile, D::D2),
             space: view(&space_tex, D::Cube),
+            cards: view(&cards_tex, D::D2Array),
             bodies: view(&bodies_tex, D::CubeArray),
             dummy_2d: view(&tex("dummy", (1, 1, 1), false, 1, F::Rgba16Float, lut), D::D2),
             dummy_3d: view(&tex("dummy", (1, 1, 1), true, 1, F::Rgba16Float, lut), D::D3),
             dummy_out_2d: view(&tex("dummy", (1, 1, 1), false, 1, F::Rgba16Float, lut), D::D2),
             dummy_out_3d: view(&tex("dummy", (1, 1, 1), true, 1, F::Rgba16Float, lut), D::D3),
             clouds_tex,
+            cards_tex,
             space_tex,
             bodies_tex,
         }
@@ -221,6 +228,10 @@ pub fn bake(device: &wgpu::Device, queue: &wgpu::Queue, tex: &Textures, system: 
     let base = Bake { shape: 0, face_base: 0, seed: (system.seed % 997) as f32 * 1.37, res: CLOUD_RES as f32, pal: [[0.0; 4]; 8] };
     run(&compute(device, &pl, &module, "clouds"), &tex.clouds_tex, 0, base);
     run(&compute(device, &pl, &module, "space"), &tex.space_tex, 0, Bake { res: SPACE_RES as f32, ..base });
+    let cards = compute(device, &pl, &module, "cards");
+    for mip in 0..CARD_MIPS {
+        run(&cards, &tex.cards_tex, mip, Bake { res: (CARD_RES >> mip) as f32, ..base });
+    }
     let planet = compute(device, &pl, &module, "planet");
     for (i, b) in system.bodies[..n].iter().enumerate() {
         let p = &b.palette;

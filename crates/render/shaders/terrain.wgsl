@@ -87,18 +87,21 @@ fn fs(i: V) -> @location(0) vec4f {
     let up = normalize(i.rel - g.planet.xyz);
     let big = textureSample(t_tile, rep, i.tile.xy);
     let small = textureSample(t_tile, rep, i.tile.zw);
-    let noise = mix(big, small, 0.45);
+    // Far away the repeating pattern would show as a grid, so it fades to its average.
+    let plain = smoothstep(1800.0, 9000.0, dist);
+    let noise = mix(mix(big, small, 0.45), vec4f(0.5), plain);
     // Browsers only allow derivatives outside branches.
     let gx = dpdx(i.tile.zw); let gy = dpdy(i.tile.zw);
     let N = normalize(i.normal);
     let sun = g.sun.xyz;
-    let day = smoothstep(-0.18, 0.25, dot(up, sun));
-    let amb = g.ambient.rgb * day + vec3f(0.006, 0.009, 0.018);
+    let mu = dot(up, sun);
+    let amb = skylight(mu);
 
     var c: vec3f;
     if (i.height > 0.0) {
         let slope = dot(N, up);
-        let albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise);
+        let albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise, mix(big.y, 0.5, plain),
+            mix(0.25, 0.85, smoothstep(g.style_b.z * 0.25, g.style_b.z * 0.95, dist)));
         let ao = 0.35 + 0.65 * i.material.w;
         let diff = max(dot(N, sun), 0.0);
         // Warm light bounced from sunlit ground fills the shadows.
@@ -119,11 +122,13 @@ fn fs(i: V) -> @location(0) vec4f {
         let lift = normalize(refl + up * max(0.02 - dot(refl, up), 0.0));
         let glint = pow(max(dot(refl, sun), 0.0), mix(60.0, 420.0, calm));
         c = body * (i.light * SUN_POWER * 0.30 * max(dot(W, sun), 0.0) + amb);
+        // Glowing water after sunset: bright along the shore, drifting veils further out.
+        c += night_glow(mu) * (2.0 * exp(-depth / 4.0) + 0.55 * smoothstep(0.58, 0.76, noise.z + (r1.x - 0.5) * 0.3));
         c = mix(c, sky(lift).rgb, fres) + i.light * glint * SUN_POWER * 0.9 * (0.2 + fres);
         // Foam lines that roll in along the shore.
         let wave = sin(depth * 0.55 - t * 0.9 + noise.y * 9.0) * 0.5 + 0.5;
         let foam = smoothstep(9.0, 0.5, depth) * smoothstep(0.55, 0.85, wave * 0.6 + small.z * 0.6) + smoothstep(1.6, 0.2, depth) * 0.8;
-        c = mix(c, vec3f(0.85) * (i.light * SUN_POWER * 0.28 * max(dot(up, sun), 0.0) + amb), clamp(foam, 0.0, 1.0) * 0.8);
+        c = mix(c, vec3f(0.85) * (i.light * SUN_POWER * 0.28 * max(dot(up, sun), 0.0) + amb), clamp(foam, 0.0, 1.0) * 0.8 * (1.0 - 0.85 * plain));
     }
     var haze = i.haze;
     if (g.time.w > 0.5) { haze = air(dir, dist); }

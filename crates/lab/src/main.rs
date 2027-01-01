@@ -16,7 +16,7 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
   bench   times CPU patch generation and patch selection
 
 routes:   lowland, ascent, descent, transfer, hover, all (replay only)
-variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off  (comma separated)";
+variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off banks=on|off  (comma separated)";
 
 struct Args(Vec<(String, String)>);
 impl Args {
@@ -36,7 +36,7 @@ impl Args {
         let bad = variants.apply(&self.get("variants", ""));
         assert!(bad.is_empty(), "unknown variants: {bad:?}");
         let stream = Config { range: self.num("range", Config::default().range), ..Default::default() };
-        Settings { seed: self.num("seed", 1.0) as u64, variants, stream, deterministic: true, ..Default::default() }
+        Settings { seed: self.num("seed", 39.0) as u64, variants, stream, deterministic: true, ..Default::default() }
     }
 }
 

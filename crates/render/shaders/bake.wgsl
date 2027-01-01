@@ -63,9 +63,9 @@ fn planet(@builtin(global_invocation_id) id: vec3u) {
     } else {
         let first = b.shape * OCTAVES;
         let R = s.radius;
-        let t = terrain(s, first, d * R, d.y, 5u);
+        let t = terrain(s, first, d * R, d, 5u);
         if (t.height > 0.0) {
-            c = ground_color(b.pal, 0.9, t.height, 0.93 - 0.20 * smoothstep(1200.0, 3600.0, t.height), t.temperature, t.moisture, t.mesa, vec4f(0.5));
+            c = ground_color(b.pal, 0.9, t.height, 0.93 - 0.20 * smoothstep(1200.0, 3600.0, t.height), t.temperature, t.moisture, t.mesa, vec4f(0.5), 0.5, 0.9);
         } else { c = water_color(b.pal, -t.height); }
         // Same clouds statistics as the real layer, close enough from afar.
         let cl = smoothstep(0.62, 0.80, clamp(0.5 + fbm(swirl(d, 2.3, 0.35) * 3.1 + b.seed, 7u) * 1.25, 0.0, 1.0));
@@ -74,3 +74,60 @@ fn planet(@builtin(global_invocation_id) id: vec3u) {
     textureStore(out_tex, id.xy, b.face_base + id.z, vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0));
 }
 fn rnd1(x: f32) -> f32 { return f32(hash3(vec3i(i32(x), 7, 13)) & 0xffffu) / 65536.0; }
+
+// Towering cloud banks for the distance, drawn later as flat cards. Each is a heap of balls
+// with puffy surfaces. Stored: normal (right, up), share of light from the sky, opacity.
+fn heap(p: vec2f, card: f32) -> vec2f {
+    // Front surface and how deep the point sits inside the outline.
+    var z = -1.0; var inside = -1.0;
+    for (var i = 0.0; i < 30.0; i += 1.0) {
+        let a = rnd1(card * 101.0 + i * 3.0); let b2 = rnd1(card * 101.0 + i * 3.0 + 1.0); let c = rnd1(card * 101.0 + i * 3.0 + 2.0);
+        var at: vec2f; var r: f32;
+        if (i < 11.0) {
+            // A continuous base.
+            r = mix(0.07, 0.12, b2);
+            at = vec2f(0.14 + 0.072 * i, 0.10 + 0.05 * a);
+        } else {
+            // Two towers that narrow towards the top.
+            let second = (u32(i) & 1u) == 1u;
+            let t = (i - 11.0) / 18.0;
+            let core = select(0.36, 0.64, second) + (rnd1(card + 900.0) - 0.5) * 0.14;
+            let top = select(0.72, 0.46, second != (rnd1(card + 300.0) > 0.5)) * mix(0.8, 1.1, rnd1(card + 500.0));
+            r = mix(0.15, 0.085, t) * mix(0.8, 1.1, b2);
+            at = vec2f(core + (a - 0.5) * mix(0.36, 0.10, t), 0.13 + (top - 0.05) * t);
+        }
+        at = vec2f(clamp(at.x, r + 0.03, 0.97 - r), min(at.y, 0.93 - r));
+        let d = (p - at) / r;
+        let q = 1.0 - dot(d, d);
+        inside = max(inside, q * r);
+        if (q > 0.0) { z = max(z, sqrt(q) * r + (c - 0.5) * 0.10); }
+    }
+    return vec2f(z, inside);
+}
+fn puffs(p: vec2f, card: f32) -> f32 {
+    var s = 0.0; var a = 0.5; var q = vec3f(p * 9.0, card * 7.7 + 0.5);
+    for (var i = 0; i < 5; i++) { s += a * (1.0 - 2.6 * abs(n3(q))); q = q * 2.07 + 3.1; a *= 0.5; }
+    return s;
+}
+@compute @workgroup_size(8, 8, 1)
+fn cards(@builtin(global_invocation_id) id: vec3u) {
+    if (f32(id.x) >= b.res || f32(id.y) >= b.res) { return; }
+    let card = f32(id.z);
+    let uv = (vec2f(id.xy) + 0.5) / b.res;
+    let p0 = vec2f(uv.x, 1.0 - uv.y);
+    let warp = vec2f(n3(vec3f(p0 * 7.0, card + 0.3)), n3(vec3f(p0 * 7.0, card + 20.3))) * 0.05;
+    let p = p0 + warp;
+    let e = 0.006;
+    let k = 0.022;
+    let h0 = heap(p, card);
+    let f0 = puffs(p, card);
+    let hx = heap(p + vec2f(e, 0.0), card).x + k * puffs(p + vec2f(e, 0.0), card);
+    let hy = heap(p + vec2f(0.0, e), card).x + k * puffs(p + vec2f(0.0, e), card);
+    let z = h0.x + k * f0;
+    let n = normalize(vec3f(clamp(z - hx, -0.03, 0.03), clamp(z - hy, -0.03, 0.03), e));
+    let solid = smoothstep(-0.004, 0.018, h0.y + 0.030 * (f0 - 0.35));
+    // A flat, soft base.
+    let alpha = solid * smoothstep(0.03, 0.15, p0.y + 0.05 * f0) * smoothstep(0.0, 0.03, min(uv.x, 1.0 - uv.x));
+    let sky_light = clamp(0.30 + 0.75 * p0.y + 0.35 * (f0 - 0.3), 0.0, 1.0);
+    textureStore(out_tex, id.xy, id.z, vec4f(n.xy * 0.5 + 0.5, sky_light, alpha));
+}

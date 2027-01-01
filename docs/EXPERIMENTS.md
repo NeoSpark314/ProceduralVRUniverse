@@ -23,6 +23,22 @@ Budgets are for a Quest 3: 8.5 ms of GPU time, 3 ms of main-thread CPU, 1.2 mill
 | GPU against CPU terrain | see `pvu-lab parity` | the test allows 0.25 m and 3 degrees |
 | Frame time on real hardware | not measured | only a software renderer was available |
 
+## After "Painted monuments", 2027-01-01
+
+Two eyes, worst frame of each flight on the default system (seed 39), 150 frames:
+
+| Flight | Triangles | Patches drawn |
+| --- | --- | --- |
+| lowland | 1.29 million | 210 |
+| ascent | 1.14 million | 188 |
+| descent | 0.53 million | 96 |
+| transfer | 1.29 million | 212 |
+| hover | 1.33 million | 226 |
+| dusk | 1.55 million | 264 |
+
+CPU patch generation rose from 1.8 to 2.3 ms because of the lone peaks. These flights differ from the baseline's, so the two
+tables do not compare directly. Cloud banks (`banks=off`) have not been timed on real hardware.
+
 ## Log
 
 | Date | Idea | Result | Kept |

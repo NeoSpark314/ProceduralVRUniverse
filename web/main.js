@@ -144,7 +144,7 @@ async function start() {
   await init();
   canvas.width = canvas.clientWidth;
   canvas.height = canvas.clientHeight;
-  app = await App.create(canvas, Number(params.get('seed') ?? 1), params.get('variants') ?? '', Number(params.get('msaa') ?? 4));
+  app = await App.create(canvas, Number(params.get('seed') ?? 39), params.get('variants') ?? '', Number(params.get('msaa') ?? 4));
   for (const r of app.routes().split(',')) $('route').add(new Option(`Flight: ${r}`, r));
   $('route').onchange = (e) => { app.play(e.target.value); e.target.blur(); };
   $('lab').onclick = () => measure(app.routes().split(','));

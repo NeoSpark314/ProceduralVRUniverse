@@ -2,9 +2,9 @@
 struct Shape {
     radius: f32, land_bias: f32, mountain_height: f32, hill_height: f32,
     mesa_step: f32, mesa_amount: f32, canyon_depth: f32, warp: f32,
-    kind: u32, scale: f32, pad0: f32, pad1: f32,
+    kind: u32, scale: f32, peak_height: f32, peak_density: f32,
 }
-const OCTAVES: u32 = 23u;
+const OCTAVES: u32 = 24u;
 struct Sample { height: f32, temperature: f32, moisture: f32, mesa: f32 }
 
 @group(0) @binding(0) var<storage, read> shapes: array<Shape>;
@@ -16,7 +16,40 @@ fn oct_sample(i: u32, o: vec3f) -> vec4f {
     let c = floor(q);
     return noised(b.cell + vec3i(c), q - c);
 }
-fn terrain(s: Shape, first: u32, o: vec3f, lat: f32, detail: u32) -> Sample {
+fn wave(x: f32) -> f32 { let t = fract(x) * 2.0 - 1.0; return 4.0 * t * (1.0 - abs(t)); }
+fn wave_slope(x: f32) -> f32 { let t = fract(x) * 2.0 - 1.0; return 8.0 * (1.0 - 2.0 * abs(t)); }
+
+fn lone_peaks(b: OctaveBase, density: f32, p: vec3f, up: vec3f, rough: f32) -> f32 {
+    let q = b.frac + p * b.freq;
+    let first = floor(q - 0.5);
+    var best = 0.0;
+    for (var i = 0u; i < 8u; i++) {
+        let c = first + vec3f(f32(i & 1u), f32((i >> 1u) & 1u), f32(i >> 2u));
+        let h = hash3(b.cell + vec3i(c));
+        var k = h * 0x9E3779B1u;
+        k ^= k >> 15u;
+        if (f32(k & 255u) >= density * 256.0) { continue; }
+        let at = vec3f(f32(h & 1023u), f32((h >> 10u) & 1023u), f32((h >> 20u) & 1023u)) / 1023.0;
+        let d = c + at - q;
+        let rise = dot(d, up);
+        let flat_d = d - up * rise;
+        let e = normalize(cross(up, at - vec3f(0.47, 0.52, 0.44)));
+        let size = 0.20 + 0.08 * f32((k >> 8u) & 255u) / 255.0;
+        let side = flat_d + (e + cross(up, e) * 0.45) * (size * 0.34);
+        let pyramid = abs(dot(flat_d, e)) + abs(dot(flat_d, cross(up, e)));
+        let u = f32((k >> 8u) & 255u) / 255.0;
+        let len = length(flat_d);
+        let t = min(len / size, 1.0);
+        let sharp = (len + pyramid) * 0.42;
+        let m = sharp + (len * 0.95 - sharp) * (t * t) + rough;
+        let y = max(clamp(1.0 - m / size, 0.0, 1.0), clamp(0.66 - (length(side) * 0.95 + rough) / size, 0.0, 1.0));
+        let shape = y * (0.36 + 0.64 * y) * smoothstep(0.0, 0.25, y);
+        best = max(best, shape * (0.72 + 0.28 * u) * (1.0 - smoothstep(0.12, 0.30, abs(rise))));
+    }
+    return best;
+}
+
+fn terrain(s: Shape, first: u32, o: vec3f, up: vec3f, detail: u32) -> Sample {
     let p = o + oct_sample(first + 7u, o).yzw * s.warp;
     var cont = s.land_bias;
     var a = 1.0;
@@ -39,18 +72,22 @@ fn terrain(s: Shape, first: u32, o: vec3f, lat: f32, detail: u32) -> Sample {
         amp *= 0.5;
     }
     let base = select(cont * 4200.0, cont * 1500.0, cont > 0.0);
-    var h = base + land * (mountain * ridge * s.mountain_height + hill * s.hill_height + 12.0);
+    let peak = lone_peaks(octaves[first + OCTAVES - 1u], s.peak_density, p, up, hill * 0.20 + (0.3 - ridge) * 0.06) * land;
+    var h = base + land * (mountain * ridge * s.mountain_height + hill * s.hill_height + 12.0) + peak * s.peak_height * (0.62 + 0.95 * ridge);
 
     let f = h / s.mesa_step;
-    let i = floor(f);
-    let terrace = (i + smoothstep(0.26, 0.66, f - i)) * s.mesa_step + hill * 60.0;
-    h += (terrace - h) * (mesa * land);
+    let g = f + 0.10 * wave(f * 0.37) + 0.05 * wave(f * 0.83 + 0.3);
+    let slope = 1.0 + 0.037 * wave_slope(f * 0.37) + 0.0415 * wave_slope(f * 0.83 + 0.3);
+    let i = floor(g);
+    let step_h = (i + smoothstep(0.26, 0.66, g - i) - g) / slope * s.mesa_step + hill * 60.0;
+    let terraced = max(mesa, smoothstep(0.02, 0.15, peak) * min(0.25 + 0.9 * ridge, 0.8));
+    h += step_h * (terraced * land);
 
-    let cut = (1.0 - smoothstep(0.004, 0.045, abs(oct_sample(first + 6u, p).x))) * land * (1.0 - mountain);
+    let cut = (1.0 - smoothstep(0.004, 0.045, abs(oct_sample(first + 6u, p).x))) * land * (1.0 - mountain) * (1.0 - smoothstep(0.0, 0.1, peak));
     h -= cut * clamp(h + 30.0, 0.0, s.canyon_depth);
 
-    let cool = max(h, 0.0) / 7500.0;
+    let cool = max(h, 0.0) / 9500.0;
     let wob = oct_sample(first + 8u, p);
-    return Sample(h, clamp(1.12 - lat * lat * 1.05 - cool + wob.y * 0.06, 0.0, 1.0),
-        clamp(0.5 + wob.x * 0.9 + 0.15 * (1.0 - land), 0.0, 1.0), mesa);
+    return Sample(h, clamp(1.12 - up.y * up.y * 1.05 - cool + wob.y * 0.06, 0.0, 1.0),
+        clamp(0.5 + wob.x * 0.9 + 0.15 * (1.0 - land), 0.0, 1.0), terraced);
 }

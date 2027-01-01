@@ -1,7 +1,7 @@
 // Woodland without any stored trees: each instance looks up its place in the patch pool,
 // decides from climate and slope whether it grows, and builds a small conifer.
 const PER_PATCH = 256u;
-struct TreeV { @builtin(position) pos: vec4f, @location(0) color: vec3f, @location(1) normal: vec3f, @location(2) haze: vec4f, @location(3) light: vec3f }
+struct TreeV { @builtin(position) pos: vec4f, @location(0) color: vec3f, @location(1) normal: vec3f, @location(2) haze: vec4f, @location(3) light: vec3f, @location(4) glow: vec3f }
 
 fn rand2(seed: u32) -> vec2f {
     var h = seed * 747796405u + 2891336453u;
@@ -30,7 +30,7 @@ fn tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let dist = length(foot);
     let slope = dot(oct_decode(a.normal), up);
     let grove = textureSampleLevel(t_tile, rep, p.tile_big.xy + q / 32.0 * p.tile_big.z, 2.0).y;
-    let chance = smoothstep(0.38, 0.58, m.y + (grove - 0.5) * 0.7) * smoothstep(0.26, 0.38, m.x) * smoothstep(0.80, 0.93, slope) * smoothstep(6.0, 16.0, h);
+    let chance = woodland(m.x, m.y, slope, h, grove);
     var o: TreeV;
     if (r2.x > chance * 0.9 || dist > p.morph_end) { o.pos = vec4f(0.0, 0.0, 0.0, 1.0); return o; }
 
@@ -53,9 +53,14 @@ fn tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
     o.pos = view.view_proj * vec4f(rel, 1.0);
     o.normal = normalize(out + up * 0.45);
-    let warm = smoothstep(0.52, 0.34, m.y + (r1.y - 0.5) * 0.3) * 0.85;
-    let leaf = mix(g.pal[0].rgb * vec3f(0.55, 0.75, 0.7), g.pal[1].rgb * vec3f(1.1, 0.75, 0.6), warm);
-    o.color = leaf * (0.75 + 0.6 * r1.y) * select(0.55, 1.35, top);
+    // A few golden trees among the dark ones, more where it is dry.
+    let warm = step(0.93 - 0.3 * (1.0 - smoothstep(0.35, 0.55, m.y)), r1.y);
+    let leaf = mix(leaf_color(g.pal), g.pal[1].rgb * vec3f(0.95, 0.75, 0.6), warm);
+    o.color = leaf * (0.75 + 0.6 * fract(r1.y * 7.0)) * select(0.55, 1.45, top);
+    // After sunset some trees glow; the golden ones turn pink.
+    let mu = dot(up, g.sun.xyz);
+    let lit = step(0.62, fract(r1.y * 13.0));
+    o.glow = night_glow(mu) * mix(vec3f(1.0), vec3f(9.0, 0.22, 0.55), warm) * lit * select(0.25, 1.0, top) * 0.9;
     o.haze = air(rel / dist, dist);
     o.light = sun_light(h, dot(up, g.sun.xyz)) * cloud_shadow(up, h);
     return o;
@@ -63,8 +68,7 @@ fn tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 @fragment
 fn tree_fs(i: TreeV) -> @location(0) vec4f {
     let N = normalize(i.normal);
-    let day = smoothstep(-0.18, 0.25, dot(g.up.xyz, g.sun.xyz));
     let diff = max(dot(N, g.sun.xyz) * 0.75 + 0.25, 0.0);
-    let c = i.color * (i.light * SUN_POWER * diff * 0.30 + g.ambient.rgb * day * 0.8 + vec3f(0.006, 0.009, 0.018));
+    let c = i.color * (i.light * SUN_POWER * diff * 0.30 + skylight(dot(g.up.xyz, g.sun.xyz)) * 0.8) + i.glow;
     return vec4f(finish_color(c * i.haze.a + i.haze.rgb), 1.0);
 }

@@ -125,7 +125,7 @@ fn body_fs(i: BodyV) -> @location(0) vec4f {
         }
     }
     let rim = pow(1.0 - max(dot(N, -dir), 0.0), 3.0) * smoothstep(-0.2, 0.3, mu);
-    let c = (pow(tex.rgb, vec3f(1.35)) * vec3f(1.05, 0.95, 0.9) * lit + b.rim * rim * 0.5) * SUN_POWER * 0.30 * i.dim;
+    let c = (pow(tex.rgb, vec3f(1.35)) * vec3f(1.05, 0.95, 0.9) * lit + b.rim * rim * 0.5) * SUN_POWER * 0.22 * i.dim;
     let s = sky(dir);
     return vec4f(finish_color(c * s.a + s.rgb), 1.0);
 }
@@ -157,7 +157,8 @@ fn ring_fs(i: RingV) -> @location(0) vec4f {
     // Shadow of the planet on its rings.
     let along = dot(i.p, sun);
     let miss = length(i.p - sun * along);
-    let shade = select(1.0, smoothstep(b.radius * 0.97, b.radius * 1.03, miss), along < 0.0);
+    // Light from the planet keeps the shadowed part faintly visible.
+    let shade = select(1.0, mix(0.22, 1.0, smoothstep(b.radius * 0.90, b.radius * 1.04, miss)), along < 0.0);
     let dir = normalize(b.center + i.p);
     let forward = 0.75 + 0.9 * pow(max(dot(dir, sun), 0.0), 6.0);
     let c = vec3f(0.80, 0.68, 0.54) * band.x * (0.03 + shade * forward) * SUN_POWER * 0.24;
@@ -201,11 +202,52 @@ fn cloud_fs(i: CloudV) -> @location(0) vec4f {
     let above = dot(n, -dir) > 0.0;
     let silver = pow(max(dot(dir, sun), 0.0), 12.0) * (1.0 - dens) * 1.3;
     let body = select(mix(0.30, 0.10, thick), mix(0.34, 0.19, thick), above);
-    let day = smoothstep(-0.18, 0.25, mu);
-    var c = light * (body * smoothstep(-0.05, 0.25, mu) + silver * 0.25) + g.ambient.rgb * day * 0.9 + vec3f(0.003, 0.004, 0.007);
+    var c = light * (body * smoothstep(-0.05, 0.25, mu) + silver * 0.25) + skylight(mu) * 0.9;
     let haze = air(dir, dist);
     c = c * haze.a + haze.rgb;
     // Fade close to the head, so crossing the layer feels like passing through mist.
     let alpha = dens * mix(0.93, 0.80, wisps.x) * smoothstep(150.0, 2600.0, dist);
     return vec4f(finish_color(c) * alpha, alpha);
+}
+
+// Towering cloud banks: upright cards, lit from the baked normals. They fade before they
+// come close enough to look flat, and when seen from high above.
+struct Card { foot: vec3f, half_width: f32, up: vec3f, height: f32, layer: u32, flip: f32, fade: f32, pad: f32 }
+@group(2) @binding(0) var<storage, read> cards: array<Card>;
+struct CardV { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) rel: vec3f, @location(2) @interpolate(flat) id: u32, @location(3) light: vec3f, @location(4) shade: vec3f }
+@vertex
+fn card_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> CardV {
+    var q = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0));
+    let c = cards[ii];
+    let p = q[vi];
+    let right = normalize(cross(normalize(c.foot), c.up));
+    var o: CardV;
+    o.rel = c.foot + right * (p.x * 2.0 - 1.0) * c.half_width + c.up * p.y * c.height;
+    o.pos = view.view_proj * vec4f(o.rel, 1.0);
+    o.uv = vec2f(select(p.x, 1.0 - p.x, c.flip < 0.0), 1.0 - p.y);
+    o.id = ii;
+    let mu = dot(c.up, g.sun.xyz);
+    o.light = sun_light(g.mie.w + p.y * c.height, mu) * SUN_POWER;
+    o.shade = skylight(mu);
+    return o;
+}
+@fragment
+fn card_fs(i: CardV) -> @location(0) vec4f {
+    let c = cards[i.id];
+    let t = textureSample(t_cards, lin, i.uv, c.layer);
+    if (t.a < 0.01) { discard; }
+    let dist = length(i.rel);
+    let dir = i.rel / dist;
+    let right = normalize(cross(normalize(c.foot), c.up));
+    let n = (t.xy * 2.0 - 1.0) * vec2f(c.flip, 1.0);
+    let N = right * n.x + c.up * n.y - dir * sqrt(max(1.0 - dot(n, n), 0.0));
+    let sun = g.sun.xyz;
+    // Light wraps around the billows; thin edges shine when the sun is behind them.
+    let wrap = clamp(dot(N, sun) * 0.62 + 0.38, 0.0, 1.0);
+    let silver = pow(max(dot(dir, sun), 0.0), 8.0) * (1.0 - t.a) * 0.5;
+    var col = i.light * (wrap * 0.34 * mix(0.55, 1.0, t.z) + silver) + i.shade * (0.45 + 0.75 * t.z);
+    let haze = air(dir, dist);
+    col = col * haze.a + haze.rgb;
+    let a = t.a * c.fade;
+    return vec4f(finish_color(col) * a, a);
 }

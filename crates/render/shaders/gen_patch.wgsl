@@ -22,7 +22,7 @@ fn heights(@builtin(global_invocation_id) id: vec3u) {
     let st = (vec2f(id.xy) - 2.0) / 32.0;
     let off = dir_offset(p.c0, p.half, p.u, p.au, p.v, p.av, st);
     let s = shapes[0];
-    let t = terrain(s, id.z * OCTAVES, off * s.radius, p.dir0.y + off.y, 14u);
+    let t = terrain(s, id.z * OCTAVES, off * s.radius, p.dir0 + off, 14u);
     let i = (id.z * WIDE + id.y) * WIDE + id.x;
     scratch[i] = vec4f(off * s.radius + (p.dir0 + off) * max(t.height, 0.0), t.height);
     scratch_mat[i] = vec4f(t.temperature, t.moisture, t.mesa, 0.0);

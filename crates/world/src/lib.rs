@@ -6,4 +6,4 @@ pub mod system;
 pub mod terrain;
 
 /// Raise this whenever terrain output changes, so saved places and benchmarks never shift silently.
-pub const GENERATOR_VERSION: u32 = 1;
+pub const GENERATOR_VERSION: u32 = 2;

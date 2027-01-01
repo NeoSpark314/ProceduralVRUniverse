@@ -1,5 +1,6 @@
 //! Draws a frame description for any number of eyes. Owns all GPU memory; nothing is
 //! allocated after start-up except when the render size changes.
+mod banks;
 mod gpu;
 mod pipelines;
 mod uniforms;
@@ -40,11 +41,13 @@ pub struct Variants {
     /// Hide hairline gaps between patches with skirts.
     pub skirts: bool,
     pub trees: bool,
+    /// Towering cloud banks in the distance.
+    pub banks: bool,
     pub debug_levels: bool,
 }
 impl Default for Variants {
     fn default() -> Self {
-        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, debug_levels: false }
+        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, banks: true, debug_levels: false }
     }
 }
 impl Variants {
@@ -61,6 +64,8 @@ impl Variants {
                 "skirts=off" => self.skirts = false,
                 "trees=on" => self.trees = true,
                 "trees=off" => self.trees = false,
+                "banks=on" => self.banks = true,
+                "banks=off" => self.banks = false,
                 "levels=on" => self.debug_levels = true,
                 "levels=off" => self.debug_levels = false,
                 _ => bad.push(part.to_string()),
@@ -171,6 +176,10 @@ pub struct Renderer {
     view_bg: wgpu::BindGroup,
     terrain_bg: wgpu::BindGroup,
     tree_bg: wgpu::BindGroup,
+    banks: banks::Banks,
+    card_buf: wgpu::Buffer,
+    card_bg: wgpu::BindGroup,
+    card_count: u32,
     targets: Option<Targets>,
     readbacks: Vec<Readback>,
     completed: Vec<(u32, f32, f32)>,
@@ -236,6 +245,7 @@ impl Renderer {
                 TextureView(&tex.space),
                 TextureView(&tex.bodies),
                 bodies.as_entire_binding(),
+                TextureView(&tex.cards),
             ])
         };
         let frame_bg = frame_group(&tex.transmittance, &tex.sky, &tex.air);
@@ -254,6 +264,9 @@ impl Renderer {
         let terrain_bg = gpu::group(device, "terrain", &p.terrain_layout, &[draws.as_entire_binding(), pool.as_entire_binding()]);
 
         let tree_bg = gpu::group(device, "trees", &p.terrain_layout, &[scatter.as_entire_binding(), pool.as_entire_binding()]);
+
+        let card_buf = gpu::buffer(device, "cloud cards", (size_of::<banks::Card>() * banks::MAX_CARDS) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let card_bg = gpu::group(device, "cloud cards", &p.card_layout, &[card_buf.as_entire_binding()]);
 
         gpu::bake(device, queue, &tex, system);
 
@@ -297,6 +310,10 @@ impl Renderer {
             view_bg,
             terrain_bg,
             tree_bg,
+            banks: Default::default(),
+            card_buf,
+            card_bg,
+            card_count: 0,
             targets: None,
             readbacks,
             completed: Vec::with_capacity(64),
@@ -383,10 +400,17 @@ impl Renderer {
         self.active = frame.active;
         if let (true, Some(b)) = (new_planet, body) {
             self.gen.set_shape(&self.queue, &b.shape);
+            self.banks = banks::Banks::new(b);
         }
 
         self.write_uniforms(frame, body, eyes);
         self.write_scatter(frame);
+        self.card_count = 0;
+        if let (Some(b), true) = (body, self.variants.banks) {
+            let cards = self.banks.visible(frame.head - b.position, b.radius());
+            self.card_count = cards.len() as u32;
+            self.queue.write_buffer(&self.card_buf, 0, bytemuck::cast_slice(cards));
+        }
         let others = self.write_bodies(frame);
 
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -482,7 +506,7 @@ impl Renderer {
         g.time = [(frame.time % 1e5) as f32, frame.style.exposure, (self.format.remove_srgb_suffix() == self.format) as u32 as f32, self.variants.haze_per_pixel as u32 as f32];
         g.opts = [MORPH_START, 0.0, self.variants.debug_levels as u32 as f32, 0.0009];
         let s = frame.style;
-        g.style = [s.sun_tint.extend(s.saturation).to_array(), [s.strata, s.tree_size, 0.0, 0.0]];
+        g.style = [s.sun_tint.extend(s.saturation).to_array(), [s.strata, s.tree_size, frame.scatter.first().map_or(2200.0, |d| d.morph_end), 0.0], s.dusk.extend(0.0).to_array(), s.glow.extend(0.0).to_array()];
         g.sun_pos = (-frame.head).as_vec3().extend(0.0).to_array();
         let sun = (-frame.head).normalize();
         let sun_cos = (1.0 - (frame.system.sun_radius / frame.head.length()).powi(2)).sqrt() as f32;
@@ -514,7 +538,10 @@ impl Renderer {
             g.rayleigh = (a.rayleigh * s.haze).extend(a.rayleigh_height).to_array();
             g.mie = [a.mie * s.haze, a.mie_height, a.thickness, self.cloud_altitude];
             let tint = a.rayleigh / a.rayleigh.max_element();
-            g.ambient = (Vec3::splat(0.35).lerp(tint, 0.65) * s.ambient).extend(0.0).to_array();
+            g.ambient = (tint.lerp(s.skylight, 0.5) * s.ambient).extend(0.0).to_array();
+            // Eyes adapt when the light fades.
+            let dusk = (1.0 - (sun_b.dot(up) as f32 + 0.02) / 0.22).clamp(0.0, 1.0) * (1.0 - alt as f32 / a.thickness).clamp(0.0, 1.0);
+            g.time[1] *= 1.0 + 0.8 * dusk;
             let p = &b.palette;
             g.pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
         }
@@ -627,6 +654,13 @@ impl Renderer {
             pass.set_pipeline(&self.p.cloud);
             pass.draw(0..6 * 48 * 48 * 6, 0..1);
             s.triangles += 6 * 48 * 48 * 2;
+            s.draw_calls += 1;
+        }
+        if self.card_count > 0 {
+            pass.set_pipeline(&self.p.card);
+            pass.set_bind_group(2, &self.card_bg, &[]);
+            pass.draw(0..6, 0..self.card_count);
+            s.triangles += self.card_count * 2;
             s.draw_calls += 1;
         }
         let _ = frame;

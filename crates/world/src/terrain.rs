@@ -1,12 +1,14 @@
 //! Terrain reference implementation. `terrain.wgsl` mirrors it line by line; the lab's
 //! parity test keeps the two in agreement. Change both together and raise GENERATOR_VERSION.
 use crate::cube::{PatchFrame, GRID};
-use crate::noise::OctaveBase;
+use crate::noise::{hash, OctaveBase};
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec3, Vec3};
+use glam::{DVec3, IVec3, Vec3};
 
 pub const DETAIL_OCTAVES: usize = 14;
-pub const OCTAVES: usize = 9 + DETAIL_OCTAVES;
+pub const OCTAVES: usize = 9 + DETAIL_OCTAVES + 1;
+/// The last lattice places the lone peaks.
+const PEAKS: usize = OCTAVES - 1;
 
 /// Shape parameters, shared with the GPU as a uniform.
 #[repr(C)]
@@ -25,7 +27,10 @@ pub struct Shape {
     pub kind: u32,
     /// Wavelength of the largest continent octave, as a multiple of a 200 km planet's.
     pub scale: f32,
-    pub _pad: [f32; 2],
+    /// Height of the tallest lone peaks.
+    pub peak_height: f32,
+    /// Share of possible places that carry a lone peak, 0..1.
+    pub peak_density: f32,
 }
 
 /// Wavelength in metres of every octave, on a planet with `scale` 1.
@@ -37,6 +42,7 @@ pub fn wavelength(k: usize) -> f64 {
         6 => 52_000.0,
         7 => 21_000.0,
         8 => 70_000.0,
+        PEAKS => 28_000.0,
         _ => 16_000.0 / (1u32 << (k - 9)) as f64,
     }
 }
@@ -66,8 +72,57 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// `o`: offset from the patch centre on the sphere, metres. `lat`: direction.y.
-pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, lat: f32) -> Sample {
+/// Odd wave built from parabolas: -1..1, period 1. Exact on every GPU, unlike `sin`.
+fn wave(x: f32) -> f32 {
+    let t = (x - x.floor()) * 2.0 - 1.0;
+    4.0 * t * (1.0 - t.abs())
+}
+fn wave_slope(x: f32) -> f32 {
+    let t = (x - x.floor()) * 2.0 - 1.0;
+    8.0 * (1.0 - 2.0 * t.abs())
+}
+
+/// Lone giants: at most one per lattice cell, projected onto the sphere. Returns 0..1.
+/// `rough` bends their outline.
+fn lone_peaks(b: &OctaveBase, density: f32, p: Vec3, up: Vec3, rough: f32) -> f32 {
+    let q = Vec3::from(b.frac) + p * b.freq;
+    let first = (q - 0.5).floor();
+    let mut best = 0.0f32;
+    // Footprints stay within half a cell, so the eight nearest cells are enough.
+    for i in 0..8 {
+        let c = first + Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, (i >> 2) as f32);
+        let h = hash(IVec3::from(b.cell) + c.as_ivec3());
+        let mut k = h.wrapping_mul(0x9E3779B1);
+        k ^= k >> 15;
+        if (k & 255) as f32 >= density * 256.0 {
+            continue;
+        }
+        let at = Vec3::new((h & 1023) as f32, ((h >> 10) & 1023) as f32, ((h >> 20) & 1023) as f32) / 1023.0;
+        let d = c + at - q;
+        let rise = d.dot(up);
+        let flat = d - up * rise;
+        // A rounded four-sided pyramid: its edges become the ridges.
+        let e = up.cross(at - Vec3::new(0.47, 0.52, 0.44)).normalize();
+        let size = 0.20 + 0.08 * ((k >> 8) & 255) as f32 / 255.0;
+        let pyramid = flat.dot(e).abs() + flat.dot(up.cross(e)).abs();
+        // A lower shoulder beside the summit breaks the symmetry.
+        let side = flat + (e + up.cross(e) * 0.45) * (size * 0.34);
+        let u = ((k >> 8) & 255) as f32 / 255.0;
+        // Ridges are sharp near the top and round off towards the foot.
+        let (len, t) = (flat.length(), (flat.length() / size).min(1.0));
+        let sharp = (len + pyramid) * 0.42;
+        let m = sharp + (len * 0.95 - sharp) * (t * t) + rough;
+        let y = (1.0 - m / size).clamp(0.0, 1.0);
+        let z = (0.66 - (side.length() * 0.95 + rough) / size).clamp(0.0, 1.0);
+        let y = y.max(z);
+        let shape = y * (0.36 + 0.64 * y) * smooth(0.0, 0.25, y);
+        best = best.max(shape * (0.72 + 0.28 * u) * smooth(0.30, 0.12, rise.abs()));
+    }
+    best
+}
+
+/// `o`: offset from the patch centre on the sphere, metres. `up`: direction from the planet centre.
+pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, up: Vec3) -> Sample {
     let w = oct[7].sample(o).truncate_w();
     let p = o + w * s.warp;
 
@@ -83,7 +138,7 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, lat: f32) -> Sam
 
     let (mut amp, mut ridge, mut hill, mut weight) = (0.5f32, 0.0f32, 0.0f32, 1.0f32);
     let mut d = Vec3::ZERO;
-    for base in &oct[9..] {
+    for base in &oct[9..PEAKS] {
         let n = base.sample(p);
         d += Vec3::new(n.y, n.z, n.w) * (amp * 0.55);
         // Steep places collect less small detail: cheap look of erosion.
@@ -97,23 +152,28 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, lat: f32) -> Sam
     }
 
     let base = if cont > 0.0 { cont * 1500.0 } else { cont * 4200.0 };
-    let mut h = base + land * (mountain * ridge * s.mountain_height + hill * s.hill_height + 12.0);
+    let peak = lone_peaks(&oct[PEAKS], s.peak_density, p, up, hill * 0.20 + (0.3 - ridge) * 0.06) * land;
+    let mut h = base + land * (mountain * ridge * s.mountain_height + hill * s.hill_height + 12.0) + peak * s.peak_height * (0.62 + 0.95 * ridge);
 
+    // Terraces of uneven thickness: a wavy height scale, cut into equal steps.
     let f = h / s.mesa_step;
-    let i = f.floor();
-    let terrace = (i + smooth(0.26, 0.66, f - i)) * s.mesa_step + hill * 60.0;
-    h += (terrace - h) * (mesa * land);
+    let g = f + 0.10 * wave(f * 0.37) + 0.05 * wave(f * 0.83 + 0.3);
+    let slope = 1.0 + 0.037 * wave_slope(f * 0.37) + 0.0415 * wave_slope(f * 0.83 + 0.3);
+    let i = g.floor();
+    let step = (i + smooth(0.26, 0.66, g - i) - g) / slope * s.mesa_step + hill * 60.0;
+    let terraced = mesa.max(smooth(0.02, 0.15, peak) * (0.25 + 0.9 * ridge).min(0.8));
+    h += step * (terraced * land);
 
-    let cut = (1.0 - smooth(0.004, 0.045, oct[6].sample(p).x.abs())) * land * (1.0 - mountain);
+    let cut = (1.0 - smooth(0.004, 0.045, oct[6].sample(p).x.abs())) * land * (1.0 - mountain) * (1.0 - smooth(0.0, 0.1, peak));
     h -= cut * (h + 30.0).clamp(0.0, s.canyon_depth);
 
-    let cool = h.max(0.0) / 7500.0;
+    let cool = h.max(0.0) / 9500.0;
     let wob = oct[8].sample(p);
     Sample {
         height: h,
-        temperature: (1.12 - lat * lat * 1.05 - cool + wob.y * 0.06).clamp(0.0, 1.0),
+        temperature: (1.12 - up.y * up.y * 1.05 - cool + wob.y * 0.06).clamp(0.0, 1.0),
         moisture: (0.5 + wob.x * 0.9 + 0.15 * (1.0 - land)).clamp(0.0, 1.0),
-        mesa,
+        mesa: terraced,
     }
 }
 
@@ -157,7 +217,7 @@ pub fn generate_patch(s: &Shape, seed: u64, f: &PatchFrame, out: &mut [Vertex]) 
             let u = (i as f32 - APRON as f32) / GRID as f32;
             let v = (j as f32 - APRON as f32) / GRID as f32;
             let off = f.dir_offset_f32(u, v);
-            let t = terrain(s, &oct, off * r, dir0.y + off.y);
+            let t = terrain(s, &oct, off * r, dir0 + off);
             smp[j * WIDE + i] = t;
             pos[j * WIDE + i] = off * r + (dir0 + off) * t.height.max(0.0);
         }
@@ -186,7 +246,7 @@ pub fn generate_patch(s: &Shape, seed: u64, f: &PatchFrame, out: &mut [Vertex]) 
 
 /// Ground height at a direction, for collision and the flight model.
 pub fn height_at(s: &Shape, seed: u64, dir: DVec3) -> Sample {
-    terrain(s, &octave_bases(dir * s.radius as f64, seed, s.scale), Vec3::ZERO, dir.y as f32)
+    terrain(s, &octave_bases(dir * s.radius as f64, seed, s.scale), Vec3::ZERO, dir.as_vec3())
 }
 
 fn unorm4(v: [f32; 4]) -> u32 {

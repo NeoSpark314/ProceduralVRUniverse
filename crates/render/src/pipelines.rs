@@ -27,6 +27,7 @@ pub struct Pipelines {
     pub view_layout: wgpu::BindGroupLayout,
     pub terrain_layout: wgpu::BindGroupLayout,
     pub lut_layout: wgpu::BindGroupLayout,
+    pub card_layout: wgpu::BindGroupLayout,
     pub terrain: wgpu::RenderPipeline,
     pub tree: wgpu::RenderPipeline,
     pub body: wgpu::RenderPipeline,
@@ -34,6 +35,7 @@ pub struct Pipelines {
     pub star: wgpu::RenderPipeline,
     pub ring: wgpu::RenderPipeline,
     pub cloud: wgpu::RenderPipeline,
+    pub card: wgpu::RenderPipeline,
     pub transmittance: wgpu::ComputePipeline,
     pub sky_view: wgpu::ComputePipeline,
     pub air: wgpu::ComputePipeline,
@@ -56,7 +58,9 @@ impl Pipelines {
             texture(D::Cube),
             texture(D::CubeArray),
             uniform(false),
+            texture(D::D2Array),
         ]);
+        let card_layout = gpu::layout(device, "cloud cards", S::VERTEX | S::FRAGMENT, &[storage(true)]);
         let view_layout = gpu::layout(device, "view", S::VERTEX, &[uniform(true)]);
         let terrain_layout = gpu::layout(device, "terrain", S::VERTEX, &[storage(true), storage(true)]);
         let half = wgpu::TextureFormat::Rgba16Float;
@@ -67,6 +71,7 @@ impl Pipelines {
         let atmo_mod = gpu::shader(device, "atmosphere", wgsl!("common", "atmosphere"));
         let terrain_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout, &terrain_layout]);
         let space_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout]);
+        let card_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout, &card_layout]);
         let lut_pl = gpu::pipeline_layout(device, &[&frame_layout, &lut_layout]);
 
         struct Draw<'a> {
@@ -115,6 +120,7 @@ impl Pipelines {
             star: space("star_vs", "star_fs", false, false, true),
             ring: space("ring_vs", "ring_fs", false, false, true),
             cloud: space("cloud_vs", "cloud_fs", false, false, true),
+            card: make(Draw { module: &space_mod, layout: &card_pl, vs: "card_vs", fs: "card_fs", write: false, cull: false, blend: true }),
             transmittance: gpu::compute(device, &lut_pl, &atmo_mod, "transmittance"),
             sky_view: gpu::compute(device, &lut_pl, &atmo_mod, "sky_view"),
             air: gpu::compute(device, &lut_pl, &atmo_mod, "air_volume"),
@@ -122,6 +128,7 @@ impl Pipelines {
             view_layout,
             terrain_layout,
             lut_layout,
+            card_layout,
         }
     }
 }

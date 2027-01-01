@@ -11,7 +11,9 @@ struct Globals {
     ambient: vec4f,
     sun_pos: vec4f,   // relative to the head
     style_a: vec4f,   // sunlight tint, saturation
-    style_b: vec4f,   // rock bands, tree size
+    style_b: vec4f,   // rock bands, tree size, how far trees reach
+    dusk: vec4f,      // colour of haze and shade around sunset
+    glow: vec4f,      // light from water and some trees after sunset
     pal: array<vec4f, 8>, // lush, dry, rock, strata, sand, snow, shallow, deep
 }
 struct Body {
@@ -33,6 +35,7 @@ struct View { view_proj: mat4x4f, eye: vec4f }
 @group(0) @binding(8) var t_space: texture_cube<f32>;
 @group(0) @binding(9) var t_bodies: texture_cube_array<f32>;
 @group(0) @binding(10) var<uniform> bodies: array<Body, 8>;
+@group(0) @binding(11) var t_cards: texture_2d_array<f32>;
 @group(1) @binding(0) var<uniform> view: View;
 
 const PI = 3.14159265;
@@ -44,6 +47,13 @@ fn sun_light(alt: f32, mu: f32) -> vec3f {
     let v = sqrt(clamp(alt / g.mie.z, 0.0, 1.0));
     return textureSampleLevel(t_trans, lin, vec2f(u, v), 0.0).rgb * g.style_a.rgb;
 }
+// How close to sunset a place is, 0..1, by cosine of the sun's zenith angle.
+fn duskness(mu: f32) -> f32 { return 1.0 - smoothstep(0.0, 0.24, mu); }
+// Skylight on the ground.
+fn skylight(mu: f32) -> vec3f {
+    return mix(g.ambient.rgb, g.dusk.rgb * 0.55, duskness(mu)) * smoothstep(-0.20, 0.22, mu) + vec3f(0.010, 0.010, 0.026);
+}
+fn night_glow(mu: f32) -> vec3f { return g.glow.rgb * (1.0 - smoothstep(-0.02, 0.13, mu)); }
 fn azimuth(dir: vec3f) -> f32 {
     let h = dir - g.up.xyz * dot(dir, g.up.xyz);
     return acos(clamp(dot(h, g.sun_h.xyz) / max(length(h), 1e-5), -1.0, 1.0)) / PI;

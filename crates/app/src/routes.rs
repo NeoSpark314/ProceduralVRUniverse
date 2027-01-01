@@ -16,14 +16,17 @@ pub enum Route {
     Transfer,
     /// Hovering while looking around: should cost no streaming at all.
     Hover,
+    /// Hovering at a place where the sun has just set.
+    Dusk,
 }
 
-pub const ALL: [(&str, Route, f64); 5] = [
+pub const ALL: [(&str, Route, f64); 6] = [
     ("lowland", Route::Lowland, 30.0),
     ("ascent", Route::Ascent, 30.0),
     ("descent", Route::Descent, 30.0),
     ("transfer", Route::Transfer, 40.0),
     ("hover", Route::Hover, 12.0),
+    ("dusk", Route::Dusk, 12.0),
 ];
 
 pub fn by_name(name: &str) -> Option<(Route, f64)> {
@@ -35,10 +38,12 @@ fn ease(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// A viewpoint with low sun, the ringed giant above the horizon and mountains below it.
-fn viewpoint(sys: &System) -> (DVec3, DVec3) {
-    thread_local!(static CACHE: std::cell::Cell<Option<(u64, DVec3, DVec3)>> = const { std::cell::Cell::new(None) });
-    if let Some((s, a, b)) = CACHE.get() {
+/// A viewpoint with the ringed giant above the horizon and a giant peak below it.
+/// The sun is low, or for `dusk` just at the horizon.
+fn viewpoint(sys: &System, dusk: bool) -> (DVec3, DVec3) {
+    type Found = Option<(u64, DVec3, DVec3)>;
+    thread_local!(static CACHE: [std::cell::Cell<Found>; 2] = const { [std::cell::Cell::new(None), std::cell::Cell::new(None)] });
+    if let Some((s, a, b)) = CACHE.with(|c| c[dusk as usize].get()) {
         if s == sys.seed {
             return (a, b);
         }
@@ -48,32 +53,39 @@ fn viewpoint(sys: &System) -> (DVec3, DVec3) {
     let sun = (-home.position).normalize();
     let to_giant = (giant.position - home.position).normalize();
     let mut best = (f64::MIN, DVec3::Y, DVec3::X);
-    let n = 12_000;
+    let n = 60_000;
+    let (sun_want, sun_range) = if dusk { (0.03, -0.01..0.12) } else { (0.36, 0.17..0.9) };
     for i in 0..n {
         let up = fibonacci(i, n);
         let (sun_el, giant_el) = (up.dot(sun).asin(), up.dot(to_giant).asin());
-        if !(0.16..0.75).contains(&sun_el) || !(0.05..0.42).contains(&giant_el) {
-            continue;
-        }
-        let here = home.ground(up);
-        if !(5.0..900.0).contains(&here) {
+        if !sun_range.contains(&sun_el) || !(0.05..0.7).contains(&giant_el) {
             continue;
         }
         let climate = height_at(&home.shape, home.seed, up);
-        if climate.temperature < 0.62 || climate.moisture < 0.45 {
+        let here = climate.height as f64;
+        if !(5.0..if dusk { 2000.0 } else { 900.0 }).contains(&here) {
+            continue;
+        }
+        if climate.temperature < 0.5 || climate.moisture < if dusk { 0.3 } else { 0.4 } {
             continue;
         }
         let flat = (to_giant - up * up.dot(to_giant)).normalize();
         let at = |km: f64| home.ground((up + flat * (km / 200.0)).normalize());
-        let peaks = at(14.0).max(at(20.0)).max(at(27.0));
-        let open = -at(4.0).max(at(8.0));
-        let water = [2.0, 4.0, 6.0].iter().filter(|k| at(**k) == 0.0).count() as f64 * 700.0;
-        let score = (peaks - here).min(4500.0) + open * 1.5 + water - (sun_el - 0.38).abs() * 2500.0 - (giant_el - 0.26).abs() * 4000.0 + (here - at(3.0)).clamp(0.0, 400.0) * 2.5;
+        let side = flat.cross(up);
+        let beside = |km: f64, turn: f64| home.ground((up + (flat * turn.cos() + side * turn.sin()) * (km / 200.0)).normalize());
+        // How steeply something rises above eye level, for a peak in the distance and for what hides it.
+        let eye = here + 190.0;
+        let rise = |km: f64, turn: f64| (beside(km, turn) - eye) / (km * 1000.0);
+        let turns = [-0.45, -0.3, -0.15, 0.0, 0.15, 0.3, 0.45];
+        let peak = [11.0, 13.0, 15.0, 17.0, 19.0].iter().flat_map(|k| turns.map(|a| rise(*k, a))).fold(0.0, f64::max);
+        let hidden = [1.0, 2.0, 4.0, 6.0].iter().flat_map(|k| [-0.35, 0.0, 0.3].map(|a| rise(*k, a))).fold(-0.02, f64::max);
+        let water = [1.2, 2.4, 3.6, 5.0].iter().filter(|k| at(**k) == 0.0).count().min(3) as f64;
+        let score = peak.min(0.42) * 20.0 - hidden.max(0.0) * 50.0 + water * 0.7 - (sun_el - sun_want).abs() * 3.0 - (giant_el - 0.28).abs() * 9.0;
         if score > best.0 {
             best = (score, up, flat);
         }
     }
-    CACHE.set(Some((sys.seed, best.1, best.2)));
+    CACHE.with(|c| c[dusk as usize].set(Some((sys.seed, best.1, best.2))));
     (best.1, best.2)
 }
 
@@ -91,15 +103,15 @@ fn along(up: DVec3, flat: DVec3, radius: f64, dist: f64) -> (DVec3, DVec3) {
 impl Route {
     pub fn pose(self, sys: &System, t: f64) -> (DVec3, DQuat) {
         let home = &sys.bodies[sys.home];
-        let (up0, flat0) = viewpoint(sys);
+        let (up0, flat0) = viewpoint(sys, self == Route::Dusk);
         let r = home.radius();
         match self {
-            Route::Hover => {
+            Route::Hover | Route::Dusk => {
                 let yaw = (t * 0.5).sin() * 1.2;
                 let (dir, fwd) = (up0, flat0);
                 let side = fwd.cross(dir);
                 let f = fwd * yaw.cos() + side * yaw.sin();
-                (home.position + dir * (r + home.ground(dir) + 190.0), look(f + dir * 0.02, dir))
+                (home.position + dir * (r + home.ground(dir) + 190.0), look(f + dir * 0.12, dir))
             }
             Route::Lowland => {
                 let speed = 420.0;
@@ -124,7 +136,7 @@ impl Route {
                 let t = if self == Route::Descent { 30.0 - t } else { t };
                 let k = ease(t / 30.0);
                 let alt = 300.0 * (r * 2.6 / 300.0f64).powf(k);
-                let (dir, fwd) = along(up0, flat0, r, 30_000.0 * k + t * 120.0);
+                let (dir, fwd) = along(up0, flat0, r, 30_000.0 * ease((t - 10.0) / 20.0));
                 let pitch = -1.25 * ease((t - 9.0) / 18.0) + 0.02;
                 (home.position + dir * (r + home.ground(up0) + alt), look(fwd * pitch.cos() + dir * pitch.sin(), dir))
             }
@@ -155,12 +167,11 @@ mod tests {
 
     #[test]
     fn routes_stay_above_ground_and_move_smoothly() {
-        let sys = System::new(1);
-        for (name, route, len) in ALL {
+        for (sys, (name, route, len)) in [1, 39].map(System::new).iter().flat_map(|s| ALL.map(|r| (s, r))) {
             let mut last: Option<DQuat> = None;
             let n = (len * 30.0) as usize;
             for i in 0..=n {
-                let (p, q) = route.pose(&sys, i as f64 / 30.0);
+                let (p, q) = route.pose(sys, i as f64 / 30.0);
                 assert!(p.is_finite() && q.is_finite(), "{name} at {i}");
                 let b = &sys.bodies[sys.nearest(p)];
                 let rel = p - b.position;

@@ -18,7 +18,7 @@ pub struct Globals {
     pub opts: [f32; 4],
     pub ambient: [f32; 4],
     pub sun_pos: [f32; 4],
-    pub style: [[f32; 4]; 2],
+    pub style: [[f32; 4]; 4],
     pub pal: [[f32; 4]; 8],
 }
 

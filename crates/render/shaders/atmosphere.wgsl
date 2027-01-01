@@ -53,9 +53,10 @@ fn step_air(m: March, alt: f32, mu: f32, dir2: vec3f, t0: f32, t1: f32) -> March
     let gg = 0.76;
     let pr = 0.0597 * (1.0 + c * c);
     let pm = 0.1194 * (1.0 - gg * gg) * (1.0 + c * c) / ((2.0 + gg * gg) * pow(max(1.0 + gg * gg - 2.0 * gg * c, 1e-3), 1.5));
-    let direct = sun_light(h, mu_s);
+    // The air itself is lit by neutral light, so the warm tint of the sun does not grey the sky.
+    let direct = sun_light(h, mu_s) / g.style_a.rgb;
     // Light that has bounced more than once: soft, and it reaches past the terminator.
-    let bounced = sun_light(h, max(mu_s, 0.06)) * smoothstep(-0.22, 0.25, mu_s) * 0.055;
+    let bounced = sun_light(h, max(mu_s, 0.06)) / g.style_a.rgb * smoothstep(-0.22, 0.25, mu_s) * 0.095 * mix(vec3f(0.62, 0.86, 1.30), g.dusk.rgb * 1.8, duskness(mu_s));
     let src = SUN_POWER * ((ray * pr + mie * pm) * direct + (ray + mie) * bounced);
     let tr = exp(-ext * dt);
     return March(m.light + m.through * src * (1.0 - tr) / ext, m.through * tr);

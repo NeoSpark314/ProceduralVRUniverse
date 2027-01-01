@@ -49,7 +49,10 @@ When two goals conflict, the lower number wins.
   and does not change when the head turns.
 - **Depth** is reversed 32-bit float with no far plane, so a cockpit and a planet fit in one range.
 
-- **The look is data.** Shared values are in `world/src/style.rs`, planet palettes and air in `world/src/system.rs`.
+- **The look is data.** Shared values are in `world/src/style.rs`, planet palettes and air in `world/src/system.rs`. The target is
+  "Painted monuments": lone peaks of up to 9 km, layered rock, deep haze and a violet dusk with glowing water.
+- **Distance is painted.** Single trees end at 2.2 km, where the same woodland rule tints the ground instead. Cloud banks are
+  pre-shaped cards (`render/src/banks.rs`) that fade out before they come close enough to look flat.
 
 ## Known limits
 

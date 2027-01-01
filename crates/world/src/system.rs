@@ -115,7 +115,7 @@ impl System {
 
         let toward_sun = -giant_pos.normalize();
         let side = toward_sun.cross(DVec3::Y).normalize();
-        let home_pos = giant_pos + (side * 0.93 + toward_sun * 0.30 + DVec3::Y * 0.12).normalize() * 8.5e6;
+        let home_pos = giant_pos + (side * 0.82 + toward_sun * 0.30 + DVec3::Y * 0.50).normalize() * 8.5e6;
         let home = bodies.len();
         bodies.push(rocky(&mut r, "Home", home_pos, 200_000.0, Look::Lush));
 
@@ -161,20 +161,20 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
     let (palette, land_bias, mesa, clouds, rayleigh, mie) = match look {
         Look::Lush => (
             Palette {
-                lush: c(0.045, 0.16, 0.05),
-                dry: c(0.34, 0.27, 0.07),
-                rock: c(0.20, 0.145, 0.13),
-                strata: c(0.46, 0.20, 0.11),
-                sand: c(0.62, 0.47, 0.28),
-                snow: c(0.86, 0.90, 0.97),
-                shallow: c(0.03, 0.34, 0.36),
-                deep: c(0.006, 0.045, 0.12),
+                lush: c(0.243, 0.426, 0.045),
+                dry: c(0.680, 0.511, 0.078),
+                rock: c(0.701, 0.354, 0.177),
+                strata: c(0.205, 0.076, 0.122),
+                sand: c(0.797, 0.632, 0.330),
+                snow: c(0.908, 0.924, 1.0),
+                shallow: c(0.046, 0.476, 0.442),
+                deep: c(0.002, 0.101, 0.190),
             },
             0.05,
             1.0,
             0.40,
-            c(4.8e-6, 12.5e-6, 37.0e-6) * 2.0,
-            9.0e-6,
+            c(5.4e-6, 11.6e-6, 33.0e-6) * 1.6,
+            20.0e-6,
         ),
         Look::Desert => (
             Palette {
@@ -219,7 +219,7 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
         shape: Shape {
             radius: radius as f32,
             land_bias,
-            mountain_height: 7800.0,
+            mountain_height: 2600.0,
             hill_height: 520.0,
             mesa_step: 420.0,
             mesa_amount: mesa,
@@ -227,13 +227,14 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             warp: 2600.0,
             kind: 0,
             scale,
-            _pad: [0.0; 2],
+            peak_height: 9000.0,
+            peak_density: 1.0,
         },
         atmosphere: Atmosphere {
             rayleigh,
             rayleigh_height: 5500.0,
             mie,
-            mie_height: 1600.0,
+            mie_height: 2600.0,
             thickness: 42_000.0,
             clouds,
         },
@@ -261,7 +262,8 @@ fn giant(r: &mut Rng, name: &str, position: DVec3, radius: f64, rings: Option<(f
             warp: 0.0,
             kind: 1,
             scale: (radius / 200_000.0) as f32,
-            _pad: [0.0; 2],
+            peak_height: 0.0,
+            peak_density: 0.0,
         },
         atmosphere: Atmosphere {
             rayleigh: Vec3::new(4e-7, 7e-7, 1.2e-6),
@@ -272,14 +274,14 @@ fn giant(r: &mut Rng, name: &str, position: DVec3, radius: f64, rings: Option<(f
             clouds: 0.0,
         },
         palette: Palette {
-            lush: c(0.62, 0.42, 0.26),
-            dry: c(0.80, 0.66, 0.48),
-            rock: c(0.44, 0.22, 0.13),
-            strata: c(0.70, 0.50, 0.34),
-            sand: c(0.86, 0.77, 0.62),
-            snow: c(0.92, 0.88, 0.80),
-            shallow: c(0.36, 0.30, 0.34),
-            deep: c(0.20, 0.13, 0.14),
+            lush: c(0.80, 0.70, 0.56),
+            dry: c(0.86, 0.78, 0.66),
+            rock: c(0.42, 0.27, 0.52),
+            strata: c(0.78, 0.60, 0.62),
+            sand: c(0.90, 0.83, 0.72),
+            snow: c(0.88, 0.80, 0.74),
+            shallow: c(0.58, 0.44, 0.62),
+            deep: c(0.84, 0.74, 0.66),
         },
         rings,
     }
