@@ -35,12 +35,13 @@ struct View { view_proj: mat4x4f, eye: vec4f }
 
 const PI = 3.14159265;
 const SUN_POWER = 20.0;
+const SUN_TINT = vec3f(1.06, 0.97, 0.82);
 
 fn sun_light(alt: f32, mu: f32) -> vec3f {
     // Transmittance towards the sun from a height, by cosine of the sun's zenith angle.
     let u = sqrt(clamp((mu + 0.35) / 1.35, 0.0, 1.0));
     let v = sqrt(clamp(alt / g.mie.z, 0.0, 1.0));
-    return textureSampleLevel(t_trans, lin, vec2f(u, v), 0.0).rgb;
+    return textureSampleLevel(t_trans, lin, vec2f(u, v), 0.0).rgb * SUN_TINT;
 }
 fn azimuth(dir: vec3f) -> f32 {
     let h = dir - g.up.xyz * dot(dir, g.up.xyz);
@@ -111,12 +112,12 @@ fn cloud_shadow(radial: vec3f, alt: f32) -> f32 {
     let mu = dot(radial, g.sun.xyz);
     let lift = max(g.mie.w - alt, 0.0) / max(mu, 0.12);
     let d = normalize(radial * (g.planet.w + alt) + g.sun.xyz * lift);
-    return 1.0 - 0.72 * cloud_density(cloud_cover(d)) * step(alt, g.mie.w);
+    return 1.0 - 0.66 * cloud_density(cloud_cover(d)) * step(alt, g.mie.w);
 }
 
-fn ring_band(x: f32) -> vec2f {
+fn ring_band(x: f32, lod: f32) -> vec2f {
     // Brightness and opacity across the rings, x in 0..1.
-    let n = textureSampleLevel(t_tile, rep, vec2f(x * 0.9, 0.13), 0.0).r * 0.6 + textureSampleLevel(t_tile, rep, vec2f(x * 4.0, 0.61), 1.0).g * 0.4;
+    let n = textureSampleLevel(t_tile, rep, vec2f(x * 0.9, 0.13), lod).r * 0.6 + textureSampleLevel(t_tile, rep, vec2f(x * 4.0, 0.61), max(lod + 2.0, 1.0)).g * 0.4;
     let gap = smoothstep(0.0, 0.015, abs(x - 0.62) - 0.02);
     return vec2f(0.55 + 0.6 * n, smoothstep(0.0, 0.04, x) * smoothstep(1.0, 0.94, x) * gap * smoothstep(0.25, 0.62, n + 0.12));
 }

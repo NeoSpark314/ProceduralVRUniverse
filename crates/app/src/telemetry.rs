@@ -54,7 +54,7 @@ impl Telemetry {
         *self = Self::default();
     }
     pub fn last(&self) -> Option<&Sample> {
-        if self.samples.is_empty() { None } else { Some(&self.samples[(self.next + KEEP - 1) % KEEP.min(self.samples.len().max(1))]) }
+        if self.samples.len() < KEEP { self.samples.last() } else { Some(&self.samples[(self.next + KEEP - 1) % KEEP]) }
     }
     pub fn spread(&self, f: impl Fn(&Sample) -> f32) -> Spread {
         spread(self.samples.iter().map(f).collect())

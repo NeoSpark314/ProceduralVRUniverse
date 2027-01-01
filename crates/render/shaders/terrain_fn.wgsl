@@ -43,14 +43,14 @@ fn terrain(s: Shape, first: u32, o: vec3f, lat: f32, detail: u32) -> Sample {
 
     let f = h / s.mesa_step;
     let i = floor(f);
-    let terrace = (i + smoothstep(0.30, 0.62, f - i)) * s.mesa_step + hill * 60.0;
+    let terrace = (i + smoothstep(0.26, 0.66, f - i)) * s.mesa_step + hill * 60.0;
     h += (terrace - h) * (mesa * land);
 
     let cut = (1.0 - smoothstep(0.004, 0.045, abs(oct_sample(first + 6u, p).x))) * land * (1.0 - mountain);
     h -= cut * clamp(h + 30.0, 0.0, s.canyon_depth);
 
-    let cool = max(h, 0.0) / 6500.0;
+    let cool = max(h, 0.0) / 7500.0;
     let wob = oct_sample(first + 8u, p);
-    return Sample(h, clamp(1.05 - lat * lat * 1.15 - cool + wob.y * 0.06, 0.0, 1.0),
+    return Sample(h, clamp(1.12 - lat * lat * 1.05 - cool + wob.y * 0.06, 0.0, 1.0),
         clamp(0.5 + wob.x * 0.9 + 0.15 * (1.0 - land), 0.0, 1.0), mesa);
 }

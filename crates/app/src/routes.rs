@@ -1,6 +1,7 @@
 //! Standard flights. Each is a pure function of time, so every run shows the same views.
 use crate::look;
 use glam::{DQuat, DVec3};
+use pvu_world::terrain::height_at;
 use pvu_world::system::{fibonacci, Kind, System};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,6 +57,10 @@ fn viewpoint(sys: &System) -> (DVec3, DVec3) {
         }
         let here = home.ground(up);
         if !(5.0..900.0).contains(&here) {
+            continue;
+        }
+        let climate = height_at(&home.shape, home.seed, up);
+        if climate.temperature < 0.62 || climate.moisture < 0.45 {
             continue;
         }
         let flat = (to_giant - up * up.dot(to_giant)).normalize();

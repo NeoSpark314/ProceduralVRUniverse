@@ -27,7 +27,7 @@ fn sky_vs(@builtin(vertex_index) i: u32) -> SkyV {
 fn sky_fs(i: SkyV) -> @location(0) vec4f {
     let dir = normalize(i.dir);
     let s = sky(dir);
-    var c = textureSampleLevel(t_space, lin, dir, 0.0).rgb * 0.05 * s.a / (1.0 + dot(s.rgb, vec3f(9.0)));
+    var c = pow(textureSampleLevel(t_space, lin, dir, 0.0).rgb, vec3f(1.5)) * 1.1 * s.a / (1.0 + dot(s.rgb, vec3f(9.0)));
     let m = dot(dir, g.sun.xyz);
     let disc = smoothstep(g.sun.w - 6e-6, g.sun.w + 6e-6, m);
     let a = acos(clamp(m, -1.0, 1.0));
@@ -53,7 +53,7 @@ fn star_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let r = sqrt(1.0 - y * y);
     let tilt = vec3f(r * cos(a), y * 0.8 + r * sin(a) * 0.6, r * sin(a) * 0.8 - y * 0.6);
     let b = pow(rnd(ii * 4u + 2u), 9.0);
-    let size = 0.0009 + 0.0016 * b;
+    let size = 0.0011 + 0.0020 * b;
     let sx = normalize(cross(tilt, vec3f(0.0123, 0.9, 0.43)));
     let sy = cross(tilt, sx);
     let d = tilt + (sx * q[vi].x + sy * q[vi].y) * size;
@@ -64,7 +64,7 @@ fn star_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     o.pos = vec4f(p.xy, 0.0, p.w);
     o.uv = q[vi];
     let hidden = f32(g.horizon.w > 0.5 && zenith(tilt) > g.horizon.x);
-    o.col = mix(vec3f(1.0, 0.72, 0.5), vec3f(0.62, 0.78, 1.0), t) * (0.22 + 2.6 * b) * s.a / (1.0 + dot(s.rgb, vec3f(14.0))) * (1.0 - hidden);
+    o.col = mix(vec3f(1.0, 0.72, 0.5), vec3f(0.62, 0.78, 1.0), t) * (1.0 + 12.0 * b) * s.a / (1.0 + dot(s.rgb, vec3f(14.0))) * (1.0 - hidden);
     return o;
 }
 @fragment
@@ -121,11 +121,11 @@ fn body_fs(i: BodyV) -> @location(0) vec4f {
         let t = -dot(N * b.radius, b.axis) / select(dot(sun, b.axis), 1e-4, abs(dot(sun, b.axis)) < 1e-4);
         if (t > 0.0) {
             let x = (length(N * b.radius + sun * t) - b.ring_in) / (b.ring_out - b.ring_in);
-            if (x > 0.0 && x < 1.0) { lit *= 1.0 - 0.75 * ring_band(x).y; }
+            if (x > 0.0 && x < 1.0) { lit *= 1.0 - 0.75 * ring_band(x, 1.0).y; }
         }
     }
     let rim = pow(1.0 - max(dot(N, -dir), 0.0), 3.0) * smoothstep(-0.2, 0.3, mu);
-    let c = (tex.rgb * lit + b.rim * rim * 0.5) * SUN_POWER * 0.30 * i.dim;
+    let c = (pow(tex.rgb, vec3f(1.35)) * vec3f(1.05, 0.95, 0.9) * lit + b.rim * rim * 0.5) * SUN_POWER * 0.30 * i.dim;
     let s = sky(dir);
     return vec4f(finish_color(c * s.a + s.rgb), 1.0);
 }
@@ -152,7 +152,7 @@ fn ring_fs(i: RingV) -> @location(0) vec4f {
     let b = bodies[i.id];
     let x = (length(i.p) - b.ring_in) / (b.ring_out - b.ring_in);
     if (x < 0.0 || x > 1.0) { discard; }
-    let band = ring_band(x);
+    let band = ring_band(x, log2(max(fwidth(x), 1e-5) * 256.0));
     let sun = sun_at(b.center);
     // Shadow of the planet on its rings.
     let along = dot(i.p, sun);

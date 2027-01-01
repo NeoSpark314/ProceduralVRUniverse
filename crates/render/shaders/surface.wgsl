@@ -4,18 +4,21 @@ fn ground_color(pal: array<vec4f, 8>, h: f32, slope: f32, temp: f32, moist: f32,
     let j = (n.x - 0.5);
     let k = (n.y - 0.5);
     var c = mix(pal[1].rgb, pal[0].rgb, smoothstep(0.38, 0.60, moist + j * 0.35));
-    c *= 0.82 + 0.36 * n.z;
+    // Woodland gathers in moist, mild places.
+    let wood = smoothstep(0.52, 0.66, moist + k * 0.5) * smoothstep(0.30, 0.44, temp) * smoothstep(0.84, 0.94, slope);
+    c = mix(c, pal[0].rgb * vec3f(0.42, 0.55, 0.6), wood * 0.8);
+    c *= 0.72 + 0.56 * n.z;
     // Shore and lowland sand.
-    c = mix(c, pal[4].rgb, smoothstep(34.0, 8.0, h + j * 30.0));
+    c = mix(c, pal[4].rgb, smoothstep(24.0, 5.0, h + j * 24.0));
     c = mix(c, pal[4].rgb * 0.95, mesa * 0.55 * smoothstep(0.62, 0.40, moist));
     // Rock on steep ground, with coloured bands that follow height.
     let band = h / 140.0 + k * 0.5;
     let stripe = smoothstep(0.30, 0.42, abs(fract(band) - 0.5) + j * 0.12) * 0.75 + 0.25 * step(0.5, fract(band * 0.37));
     let rock = mix(pal[2].rgb, pal[3].rgb, stripe * (0.25 + 0.75 * mesa)) * (0.8 + 0.4 * n.w);
-    c = mix(c, rock, smoothstep(0.86, 0.72, slope + j * 0.14));
+    c = mix(c, rock, smoothstep(0.90, 0.68, slope + j * 0.12));
     // Snow settles where it is cold and not too steep.
     let cold = smoothstep(0.34, 0.24, temp + j * 0.10);
-    c = mix(c, pal[5].rgb, cold * smoothstep(0.55, 0.72, slope + k * 0.1));
+    c = mix(c, pal[5].rgb, cold * smoothstep(0.50, 0.78, slope + k * 0.1));
     return c;
 }
 fn water_color(pal: array<vec4f, 8>, depth: f32) -> vec3f {

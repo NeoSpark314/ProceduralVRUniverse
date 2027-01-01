@@ -101,17 +101,17 @@ pub fn terrain(s: &Shape, oct: &[OctaveBase; OCTAVES], o: Vec3, lat: f32) -> Sam
 
     let f = h / s.mesa_step;
     let i = f.floor();
-    let terrace = (i + smooth(0.30, 0.62, f - i)) * s.mesa_step + hill * 60.0;
+    let terrace = (i + smooth(0.26, 0.66, f - i)) * s.mesa_step + hill * 60.0;
     h += (terrace - h) * (mesa * land);
 
     let cut = (1.0 - smooth(0.004, 0.045, oct[6].sample(p).x.abs())) * land * (1.0 - mountain);
     h -= cut * (h + 30.0).clamp(0.0, s.canyon_depth);
 
-    let cool = h.max(0.0) / 6500.0;
+    let cool = h.max(0.0) / 7500.0;
     let wob = oct[8].sample(p);
     Sample {
         height: h,
-        temperature: (1.05 - lat * lat * 1.15 - cool + wob.y * 0.06).clamp(0.0, 1.0),
+        temperature: (1.12 - lat * lat * 1.05 - cool + wob.y * 0.06).clamp(0.0, 1.0),
         moisture: (0.5 + wob.x * 0.9 + 0.15 * (1.0 - land)).clamp(0.0, 1.0),
         mesa,
     }
