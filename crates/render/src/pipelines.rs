@@ -27,7 +27,10 @@ pub struct Pipelines {
     pub view_layout: wgpu::BindGroupLayout,
     pub terrain_layout: wgpu::BindGroupLayout,
     pub lut_layout: wgpu::BindGroupLayout,
+    /// One read-only list: cloud cards or trees.
     pub card_layout: wgpu::BindGroupLayout,
+    pub grow_layout: wgpu::BindGroupLayout,
+    pub grow_trees: wgpu::ComputePipeline,
     pub terrain: wgpu::RenderPipeline,
     pub tree: wgpu::RenderPipeline,
     pub body: wgpu::RenderPipeline,
@@ -62,11 +65,15 @@ impl Pipelines {
         ]);
         let card_layout = gpu::layout(device, "cloud cards", S::VERTEX | S::FRAGMENT, &[storage(true)]);
         let view_layout = gpu::layout(device, "view", S::VERTEX, &[uniform(true)]);
-        let terrain_layout = gpu::layout(device, "terrain", S::VERTEX, &[storage(true), storage(true)]);
+        let terrain_layout = gpu::layout(device, "terrain", S::VERTEX | S::COMPUTE, &[storage(true), storage(true)]);
         let half = wgpu::TextureFormat::Rgba16Float;
         let lut_layout = gpu::layout(device, "lut", S::COMPUTE, &[storage_texture(half, D::D2), storage_texture(half, D::D2), storage_texture(half, D::D3)]);
 
-        let terrain_mod = gpu::shader(device, "terrain", wgsl!("common", "cube", "surface", "terrain", "trees"));
+        let terrain_mod = gpu::shader(device, "terrain", wgsl!("common", "cube", "surface", "patch", "terrain"));
+        let tree_mod = gpu::shader(device, "trees", wgsl!("common", "tree", "trees"));
+        let grow_mod = gpu::shader(device, "grow trees", wgsl!("common", "cube", "surface", "patch", "tree", "trees_grow"));
+        let grow_layout = gpu::layout(device, "grow trees", S::COMPUTE, &[storage(false), storage(false), uniform(false)]);
+        let grow_pl = gpu::pipeline_layout(device, &[&frame_layout, &grow_layout, &terrain_layout]);
         let space_mod = gpu::shader(device, "space", wgsl!("common", "cube", "space"));
         let atmo_mod = gpu::shader(device, "atmosphere", wgsl!("common", "atmosphere"));
         let terrain_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout, &terrain_layout]);
@@ -114,7 +121,7 @@ impl Pipelines {
         let space = |vs, fs, write, cull, blend| make(Draw { module: &space_mod, layout: &space_pl, vs, fs, write, cull, blend });
         Self {
             terrain: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "vs", fs: "fs", write: true, cull: true, blend: false }),
-            tree: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "tree_vs", fs: "tree_fs", write: true, cull: false, blend: false }),
+            tree: make(Draw { module: &tree_mod, layout: &card_pl, vs: "tree_vs", fs: "tree_fs", write: true, cull: false, blend: false }),
             body: space("body_vs", "body_fs", true, true, false),
             sky: space("sky_vs", "sky_fs", false, false, false),
             star: space("star_vs", "star_fs", false, false, true),
@@ -129,6 +136,8 @@ impl Pipelines {
             terrain_layout,
             lut_layout,
             card_layout,
+            grow_trees: gpu::compute(device, &grow_pl, &grow_mod, "grow_trees"),
+            grow_layout,
         }
     }
 }

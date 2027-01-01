@@ -1,0 +1,74 @@
+// Decides which trees exist and can be seen, once per frame for both eyes. Each candidate looks up
+// its place in the patch pool and asks climate and slope whether it grows. Survivors go into a list
+// that the GPU then draws without the CPU knowing its length.
+const PER_PATCH = 256u;
+struct Seen { planes: array<vec4f, 8>, eyes: u32, candidates: u32, pad0: u32, pad1: u32 }
+struct Args { vertices: u32, instances: atomic<u32>, first_vertex: u32, first_instance: u32 }
+@group(1) @binding(0) var<storage, read_write> grown: array<Tree>;
+@group(1) @binding(1) var<storage, read_write> args: Args;
+@group(1) @binding(2) var<uniform> seen: Seen;
+
+fn rand2(seed: u32) -> vec2f {
+    var h = seed * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return vec2f(f32(h & 0xffffu), f32(h >> 16u)) / 65536.0;
+}
+
+fn visible(p: vec3f, r: f32) -> bool {
+    for (var e = 0u; e < seen.eyes; e++) {
+        var all_in = true;
+        for (var k = 0u; k < 4u; k++) {
+            let q = seen.planes[e * 4u + k];
+            all_in = all_in && dot(q.xyz, p) + q.w > -r;
+        }
+        if (all_in) { return true; }
+    }
+    return false;
+}
+
+@compute @workgroup_size(64)
+fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x >= seen.candidates) { return; }
+    let p = patches[id.x / PER_PATCH];
+    let k = id.x % PER_PATCH;
+    let seed = bitcast<u32>(p.tile_big.w) + k * 7919u;
+    let r1 = rand2(seed); let r2 = rand2(seed ^ 0x5bd1e995u);
+    let q = (vec2f(f32(k % 16u), f32(k / 16u)) + r1) * 2.0;
+    let c = vec2u(min(q, vec2f(31.0)));
+    let f = q - vec2f(c);
+    let i = p.slot * 1089u + c.y * 33u + c.x;
+    let a = pool[i];
+    let h = mix(mix(a.height, pool[i + 1u].height, f.x), mix(pool[i + 33u].height, pool[i + 34u].height, f.x), f.y);
+    let dir0 = normalize(p.c0);
+    let off = dir_offset(p.c0, p.half, p.u, p.au, p.v, p.av, q / 32.0);
+    let foot = p.center + off * g.planet.w + (dir0 + off) * h;
+    let dist = length(foot);
+    let tallest = 34.0 * g.style_b.y;
+    if (dist > p.morph_end || !visible(foot, tallest)) { return; }
+    let m = unpack4x8unorm(a.material);
+    let up = normalize(dir0 + off);
+    let slope = dot(oct_decode(a.normal), up);
+    let grove = textureSampleLevel(t_tile, rep, p.tile_big.xy + q / 32.0 * p.tile_big.z, 2.0).y;
+    if (r2.x > woodland(m.x, m.y, slope, h, grove) * 0.9) { return; }
+
+    var t: Tree;
+    t.foot = foot;
+    // Trees rise out of the ground near the edge of their range instead of popping in.
+    t.tall = mix(13.0, 34.0, r2.y * r2.y) * (1.0 - smoothstep(p.morph_end * 0.72, p.morph_end, dist)) * g.style_b.y;
+    t.turn = r1.x * 6.28;
+    // A few golden trees among the dark ones, more where it is dry.
+    let warm = step(0.93 - 0.3 * (1.0 - smoothstep(0.35, 0.55, m.y)), r1.y);
+    let leaf = mix(leaf_color(g.pal), g.pal[1].rgb * vec3f(0.95, 0.75, 0.6), warm);
+    t.color = pack4x8unorm(vec4f(leaf * (0.75 + 0.6 * fract(r1.y * 7.0)) * 0.5, 0.0));
+    // After sunset some trees glow; the golden ones turn pink.
+    let mu = dot(up, g.sun.xyz);
+    t.glow = pack4x8unorm(vec4f(night_glow(mu) * mix(vec3f(1.0), vec3f(9.0, 0.22, 0.55), warm) * step(0.62, fract(r1.y * 13.0)) * 0.9, 0.0));
+    // One haze and light value serves the whole tree.
+    let haze = air(foot / dist, dist);
+    let light = sun_light(h, mu) * cloud_shadow(up, h);
+    t.haze = vec2u(pack2x16float(haze.xy), pack2x16float(haze.zw));
+    t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, 0.0)));
+    let n = atomicAdd(&args.instances, 1u);
+    if (n < arrayLength(&grown)) { grown[n] = t; }
+}

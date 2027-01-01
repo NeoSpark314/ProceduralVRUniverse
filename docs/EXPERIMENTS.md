@@ -46,10 +46,11 @@ tables do not compare directly. Cloud banks (`banks=off`) have not been timed on
 | 2027-01-01 | Cull with boxes instead of spheres, and keep the bounds in the node | Selection 0.39 to 0.23 ms; patches drawn in the benchmark 569 to 432 | yes |
 | 2027-01-01 | Haze per vertex instead of per pixel | Picture differs by 0.01 of 255 on average; speed to be measured on a headset | yes |
 | 2027-01-01 | Skirts off | 32 of 129,600 pixels change clearly: hairline gaps do exist | skirts stay on |
+| 2027-01-01 | List the trees that grow and are in view in a compute pass, then draw them indirectly | Same picture (1 of 518,400 pixels differs clearly). Worst frame, two eyes: lowland 1.31 to 1.19 million triangles, dusk 1.53 to 1.42. Haze and light once per tree instead of per vertex. GPU time to be measured | yes |
 
 ## Worth trying next
 
-- Draw trees from a list of those that grow, built in a compute pass, so none are wasted.
+- Fewer terrain triangles: about 1.2 of the 1.42 million at dusk are terrain.
 - Patches of 16 or 64 quads per side.
 - A smaller `range` in `stream::Config`: fewer triangles, until neighbouring levels start to show.
 - 16-bit maths in fragment shaders (`shader-f16`).

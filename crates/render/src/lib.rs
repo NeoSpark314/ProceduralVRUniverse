@@ -22,6 +22,7 @@ pub const MAX_DRAWS: usize = 1024;
 pub const MAX_SCATTER: usize = 96;
 const TREES_PER_PATCH: u32 = 256;
 const TREE_VERTS: u32 = 30;
+const TREE_BYTES: u64 = 48;
 pub const MAX_BODIES: usize = 8;
 pub const MAX_EYES: usize = 2;
 pub const MAX_BATCH: usize = 32;
@@ -175,7 +176,15 @@ pub struct Renderer {
     lut_out: [wgpu::BindGroup; 2],
     view_bg: wgpu::BindGroup,
     terrain_bg: wgpu::BindGroup,
+    /// Scatter patches and pool, read while choosing trees.
+    candidates_bg: wgpu::BindGroup,
+    grow_bg: wgpu::BindGroup,
     tree_bg: wgpu::BindGroup,
+    tree_args: wgpu::Buffer,
+    tree_seen: wgpu::Buffer,
+    /// How many trees recent frames drew, for the statistics.
+    tree_counts: Vec<(wgpu::Buffer, Arc<Mutex<MapState>>)>,
+    tree_count: u32,
     banks: banks::Banks,
     card_buf: wgpu::Buffer,
     card_bg: wgpu::BindGroup,
@@ -263,7 +272,14 @@ impl Renderer {
         })]);
         let terrain_bg = gpu::group(device, "terrain", &p.terrain_layout, &[draws.as_entire_binding(), pool.as_entire_binding()]);
 
-        let tree_bg = gpu::group(device, "trees", &p.terrain_layout, &[scatter.as_entire_binding(), pool.as_entire_binding()]);
+        let candidates_bg = gpu::group(device, "tree candidates", &p.terrain_layout, &[scatter.as_entire_binding(), pool.as_entire_binding()]);
+        use wgpu::BufferUsages as U;
+        let trees = gpu::buffer(device, "trees", MAX_SCATTER as u64 * TREES_PER_PATCH as u64 * TREE_BYTES, U::STORAGE);
+        let tree_args = gpu::buffer(device, "tree count", 16, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
+        let tree_seen = gpu::buffer(device, "tree culling", 144, U::UNIFORM | U::COPY_DST);
+        let grow_bg = gpu::group(device, "grow trees", &p.grow_layout, &[trees.as_entire_binding(), tree_args.as_entire_binding(), tree_seen.as_entire_binding()]);
+        let tree_bg = gpu::group(device, "trees", &p.card_layout, &[trees.as_entire_binding()]);
+        let tree_counts = (0..4).map(|_| (gpu::buffer(device, "tree count readback", 16, U::MAP_READ | U::COPY_DST), Arc::new(Mutex::new(MapState::Idle)))).collect();
 
         let card_buf = gpu::buffer(device, "cloud cards", (size_of::<banks::Card>() * banks::MAX_CARDS) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let card_bg = gpu::group(device, "cloud cards", &p.card_layout, &[card_buf.as_entire_binding()]);
@@ -309,7 +325,13 @@ impl Renderer {
             lut_out,
             view_bg,
             terrain_bg,
+            candidates_bg,
+            grow_bg,
             tree_bg,
+            tree_args,
+            tree_seen,
+            tree_counts,
+            tree_count: 0,
             banks: Default::default(),
             card_buf,
             card_bg,
@@ -404,7 +426,7 @@ impl Renderer {
         }
 
         self.write_uniforms(frame, body, eyes);
-        self.write_scatter(frame);
+        self.write_scatter(frame, eyes);
         self.card_count = 0;
         if let (Some(b), true) = (body, self.variants.banks) {
             let cards = self.banks.visible(frame.head - b.position, b.radius());
@@ -432,14 +454,28 @@ impl Renderer {
             pass.dispatch_workgroups(gpu::SKY.0.div_ceil(8), gpu::SKY.1.div_ceil(8), 1);
             pass.set_pipeline(&self.p.air);
             pass.dispatch_workgroups(gpu::AIR.0.div_ceil(8), gpu::AIR.1.div_ceil(8), 1);
+            if self.scatter_count > 0 {
+                pass.set_pipeline(&self.p.grow_trees);
+                pass.set_bind_group(0, &self.frame_bg, &[]);
+                pass.set_bind_group(1, &self.grow_bg, &[]);
+                pass.set_bind_group(2, &self.candidates_bg, &[]);
+                pass.dispatch_workgroups((self.scatter_count * TREES_PER_PATCH).div_ceil(64), 1, 1);
+            }
         }
         for (i, eye) in eyes.iter().enumerate() {
             self.draw_eye(&mut enc, i, eye, frame, body, others);
+        }
+        let counted = (self.scatter_count > 0).then(|| self.tree_counts.iter().position(|(_, s)| *s.lock().unwrap() == MapState::Idle)).flatten();
+        if let Some(i) = counted {
+            enc.copy_buffer_to_buffer(&self.tree_args, 0, &self.tree_counts[i].0, 0, 16);
         }
         let stamps = self.resolve_timing(&mut enc);
         self.queue.submit([enc.finish()]);
         if let Some(i) = pending {
             map(&self.readbacks[i].buf, &self.readbacks[i].state);
+        }
+        if let Some(i) = counted {
+            map(&self.tree_counts[i].0, &self.tree_counts[i].1);
         }
         if let (Some(i), Some(t)) = (stamps, &self.timing) {
             map(&t.ring[i].0, &t.ring[i].1);
@@ -558,11 +594,33 @@ impl Renderer {
         }
     }
 
-    fn write_scatter(&mut self, frame: &Frame) {
+    fn write_scatter(&mut self, frame: &Frame, eyes: &[Eye]) {
+        self.read_tree_count();
         self.scatter_count = if self.variants.trees { frame.scatter.len().min(MAX_SCATTER) as u32 } else { 0 };
         if self.scatter_count > 0 {
             let v: Vec<GpuPatch> = frame.scatter[..self.scatter_count as usize].iter().map(GpuPatch::new).collect();
             self.queue.write_buffer(&self.scatter, 0, bytemuck::cast_slice(&v));
+            self.queue.write_buffer(&self.tree_args, 0, bytemuck::cast_slice(&[TREE_VERTS, 0u32, 0, 0]));
+            let mut seen = [0u32; 36];
+            for (e, eye) in eyes.iter().enumerate() {
+                for (k, p) in eye.view.planes().iter().enumerate() {
+                    seen[(e * 4 + k) * 4..][..4].copy_from_slice(&p.to_array().map(f32::to_bits));
+                }
+            }
+            seen[32] = eyes.len() as u32;
+            seen[33] = self.scatter_count * TREES_PER_PATCH;
+            self.queue.write_buffer(&self.tree_seen, 0, bytemuck::cast_slice(&seen));
+        }
+    }
+
+    fn read_tree_count(&mut self) {
+        for (buf, state) in &self.tree_counts {
+            let mut st = state.lock().unwrap();
+            if *st == MapState::Done {
+                self.tree_count = bytemuck::cast_slice::<u8, u32>(&buf.slice(..).get_mapped_range().expect("mapped"))[1];
+                buf.unmap();
+                *st = MapState::Idle;
+            }
         }
     }
 
@@ -624,12 +682,11 @@ impl Renderer {
             s.draw_calls += 1;
         }
         if body.is_some() && self.scatter_count > 0 {
-            let n = self.scatter_count * TREES_PER_PATCH;
             pass.set_pipeline(&self.p.tree);
             pass.set_bind_group(2, &self.tree_bg, &[]);
-            pass.draw(0..TREE_VERTS, 0..n);
-            // Counts every candidate; those that do not grow collapse to a point.
-            s.triangles += n * TREE_VERTS / 3;
+            pass.draw_indirect(&self.tree_args, 0);
+            // The count comes back a few frames late.
+            s.triangles += self.tree_count * TREE_VERTS / 3;
             s.draw_calls += 1;
         }
         pass.set_pipeline(&self.p.body);
