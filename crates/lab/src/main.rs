@@ -1,4 +1,7 @@
 //! The performance lab: pictures, recorded flights, correctness checks and small benchmarks.
+mod continuity;
+mod visible;
+
 use glam::DVec3;
 use pvu_app::{pilot::Input, routes, Engine, EyePose, Settings};
 use pvu_render::Variants;
@@ -12,6 +15,7 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
 
   shot    route=hover t=0 size=1280x720 out=out/shot.png variants=... stereo=0 settle=60
   replay  route=lowland frames=600 size=640x360 stereo=1 variants=... out=out/replay.json
+  continuity  route=lowland out=out/continuity variants=...   pops, shimmer and eye mismatch; see docs/CONTINUITY.md
   parity  compares GPU terrain with the CPU reference
   bench   times CPU patch generation and patch selection
 
@@ -264,6 +268,7 @@ fn main() {
     match cmd.as_str() {
         "shot" => shot(&args),
         "replay" => replay(&args),
+        "continuity" => continuity::run(&args),
         "parity" => {
             let (h, n) = parity_check();
             println!("largest difference: {h:.4} m in height, {n:.3} degrees in normals");
