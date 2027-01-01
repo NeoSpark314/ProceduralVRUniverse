@@ -66,6 +66,12 @@ pub struct Engine {
     settings: Settings,
     time: f64,
     last_head: Option<DVec3>,
+    /// Where the next frame will look from. Set it to keep what that view needs when culling, so that
+    /// `hold` can draw it with this frame's detail.
+    pub next_pose: Option<(DVec3, DQuat)>,
+    /// Choose the ground for this view instead of the one that is drawn. A close-up then shows what the whole view
+    /// would, including mistakes in culling.
+    pub cull_as: Option<EyePose>,
 }
 
 /// Is a patch of ground out of sight below the cloud sea? Follows the lines of sight to nine points of
@@ -99,7 +105,7 @@ impl Engine {
         let mut renderer = Renderer::new(device, queue, format, settings.samples, settings.stream.slots, &system);
         renderer.variants = settings.variants;
         let (position, rotation) = routes::start(&system);
-        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, settings, time: 0.0, last_head: None }
+        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, settings, time: 0.0, last_head: None, next_pose: None, cull_as: None }
     }
 
     pub fn play(&mut self, route: Option<Route>) {
@@ -109,9 +115,7 @@ impl Engine {
 
     /// Advances by `dt` seconds and draws. `eyes` pairs a target with its pose.
     pub fn frame(&mut self, dt: f64, input: &Input, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
-        let t0 = Instant::now();
         let dt = dt.clamp(0.0, 0.1);
-        self.time += dt;
         match &mut self.route {
             Some((route, t)) => {
                 *t += dt;
@@ -120,6 +124,13 @@ impl Engine {
             }
             None => self.pilot.step(&self.system, input, dt),
         }
+        self.draw(dt, size, eyes);
+    }
+
+    /// Like `frame`, but leaves the pilot exactly where it is.
+    pub fn draw(&mut self, dt: f64, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
+        let t0 = Instant::now();
+        self.time += dt;
 
         // Everything is drawn relative to the point between the eyes.
         let n = eyes.len().max(1) as f32;
@@ -131,10 +142,8 @@ impl Engine {
             _ => DVec3::ZERO,
         };
         self.last_head = Some(head);
-        let views: Vec<EyeView> = eyes
-            .iter()
-            .map(|(_, e)| EyeView::new((ship.as_quat() * e.rotation).normalize(), ship.as_quat() * (e.position - mid), e.tan, NEAR))
-            .collect();
+        let poses: Vec<EyePose> = eyes.iter().map(|e| e.1).collect();
+        let views = eye_views(head, self.pilot.position, ship, &poses);
 
         let near = self.system.nearest(head);
         let b = &self.system.bodies[near];
@@ -165,8 +174,11 @@ impl Engine {
                 s.complete(slot, lo, hi);
             }
             s.set_paused(!self.renderer.can_generate());
-            let planes: [_; 2] = [0, 1].map(|k| views[k.min(views.len() - 1)].planes());
-            s.update(head - self.system.bodies[*i].position, velocity, self.time, &planes[..views.len()]);
+            let cull = self.cull_as.map_or(poses, |p| vec![p]);
+            let now = eye_views(head, self.pilot.position, ship, &cull);
+            let next = self.next_pose.map(|(p, r)| eye_views(head, p, r, &cull));
+            let planes: Vec<_> = now.iter().chain(next.iter().flatten()).map(|v| v.planes()).collect();
+            s.update(head - self.system.bodies[*i].position, velocity, self.time, &planes);
             let body = &self.system.bodies[*i];
             if self.renderer.variants.sea && !self.renderer.variants.under {
                 let cam = head - body.position;
@@ -201,6 +213,21 @@ impl Engine {
         });
     }
 
+    /// Draws the view from another pose with the detail the last frame chose. Comparing it with the next
+    /// frame shows what a change of detail does to the picture, without any camera motion.
+    pub fn hold(&mut self, (position, rotation): (DVec3, DQuat), dt: f64, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
+        let head = self.last_head.expect("hold needs a frame before it");
+        let poses: Vec<EyePose> = eyes.iter().map(|e| e.1).collect();
+        let views = eye_views(head, position, rotation, &poses);
+        let (active, draws, scatter, groves) = match &self.streamer {
+            Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..], &s.groves[..]),
+            None => (None, &[][..], &[][..], &[][..]),
+        };
+        let frame = Frame { head, time: self.time + dt, system: &self.system, active, draws, scatter, groves, requests: &[], style: &self.style };
+        let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
+        self.renderer.render(&frame, size, &targets);
+    }
+
     /// Name of the nearest body and height above its ground in metres.
     pub fn whereabouts(&self) -> (&str, f64) {
         let b = &self.system.bodies[self.system.nearest(self.pilot.position)];
@@ -210,6 +237,12 @@ impl Engine {
     pub fn time(&self) -> f64 {
         self.time
     }
+}
+
+/// Eyes of a ship at `position`, relative to `head`.
+fn eye_views(head: DVec3, position: DVec3, ship: DQuat, eyes: &[EyePose]) -> Vec<EyeView> {
+    let view = |e: &EyePose| EyeView::new((ship.as_quat() * e.rotation).normalize(), (position + ship * e.position.as_dvec3() - head).as_vec3(), e.tan, NEAR);
+    eyes.iter().map(view).collect()
 }
 
 /// Rotation looking along `forward` with `up` as close to up as possible.

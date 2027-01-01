@@ -13,6 +13,8 @@ flight, web and shared. `check.py map` lists the files, tests and views of each.
 - Need one picture of your own? `cargo run -q -p pvu-lab -- shot route=cave t=6 size=640x360`. Keep it this small.
 - Full logs are in `out/check/*.log`. Search them, do not print them.
 - Triangle or draw call counts may have grown? `check.py budget` flies every route in about a minute.
+- Changed anything that depends on distance, speed or loading? `check.py popping` flies and reports sudden changes and their
+  cause. While you fix one, name its flight: `check.py popping --route lowland`. It never fails a build.
 - A changed picture is not a failure. Decide whether you meant it, and say so in the pull request.
 - Times from a software renderer say nothing about a headset. Never report them as speed.
 

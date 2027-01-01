@@ -1,4 +1,6 @@
 //! The performance lab: pictures, recorded flights, correctness checks and small benchmarks.
+mod continuity;
+mod visible;
 mod views;
 
 use glam::DVec3;
@@ -14,6 +16,7 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
 
   shot    route=hover t=0 size=1280x720 out=out/shot.png variants=... stereo=0 settle=60
   replay  route=lowland frames=600 size=640x360 stereo=1 variants=... out=out/replay.json
+  continuity  route=lowland out=out/continuity variants=...   pops, shimmer and eye mismatch; see docs/CONTINUITY.md
   parity  compares GPU terrain with the CPU reference
   bench   times CPU patch generation and patch selection
   views   out=out/views pick=hover,cave variants=...   draws the standard views
@@ -40,7 +43,7 @@ impl Args {
         let bad = variants.apply(&self.get("variants", ""));
         assert!(bad.is_empty(), "unknown variants: {bad:?}");
         let stream = Config { range: self.num("range", Config::default().range), ..Default::default() };
-        Settings { seed: self.num("seed", 39.0) as u64, variants, stream, deterministic: true, ..Default::default() }
+        Settings { seed: self.num("seed", 39.0) as u64, variants, stream, samples: self.num("msaa", 4.0) as u32, deterministic: true, ..Default::default() }
     }
 }
 
@@ -268,6 +271,7 @@ fn main() {
     match cmd.as_str() {
         "shot" => shot(&args),
         "replay" => replay(&args),
+        "continuity" => continuity::run(&args),
         "parity" => {
             let (h, n) = parity_check();
             println!("largest difference: {h:.4} m in height, {n:.3} degrees in normals");
