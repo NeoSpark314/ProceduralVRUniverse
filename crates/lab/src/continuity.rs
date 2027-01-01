@@ -3,15 +3,13 @@
 use crate::visible::{compare, light, luma, Map, Spot};
 use crate::{gpu, read_pixels, save_png, target, Args, Gpu, FORMAT};
 use glam::{DQuat, DVec3, Quat, Vec3};
+use pvu_render::Variants;
 use pvu_app::{routes, routes::Route, Engine, EyePose};
 
 /// Steps per second of the fine replay: a headset's frame rate.
 const FINE: f64 = 90.0;
 /// Pixels per degree at the centre of a Quest 3.
 const SHARP: f64 = 25.0;
-/// Jumps below this are not worth a line. 1 is just visible.
-const REPORT: f32 = 1.0;
-
 type Light = Vec<[f32; 3]>;
 
 /// One picture size and projection.
@@ -43,7 +41,7 @@ impl View {
         let align = |at: usize| (at as i32 + s.size as i32 / 2 - area as i32 / 2).div_euclid(s.size as i32) * s.size as i32;
         let (x, y) = (align(s.x), align(s.y));
         let tan = [t[0] + x as f32 * px[0], t[0] + (x + area as i32) as f32 * px[0], t[3] - (y + area as i32) as f32 * px[1], t[3] - y as f32 * px[1]];
-        let fine = (512 / area).max(2);
+        let fine = (256 / area).max(2);
         let v = Self { fine, ..Self::new(g, (area * fine, area * fine), EyePose { tan, ..self.pose }) };
         (v, Spot { x: (s.x as i32 - x) as usize, y: (s.y as i32 - y) as usize, size: s.size })
     }
@@ -71,6 +69,8 @@ struct Flight<'a> {
     tiny: View,
     /// Switch a variant at this time, to test the test: `plant=5.0:trees=off`.
     plant: Option<(f64, String)>,
+    /// Variants to fly with, apart from the planted one.
+    base: std::cell::Cell<Variants>,
 }
 
 /// Stays at one place until everything there is loaded and blended in.
@@ -102,6 +102,7 @@ impl Flight<'_> {
     }
 
     fn plant(&self, e: &mut Engine, t: f64) {
+        e.renderer.variants = self.base.get();
         if let Some((_, v)) = self.plant.as_ref().filter(|p| t >= p.0) {
             assert!(e.renderer.variants.apply(v).is_empty(), "unknown variant to plant: {v}");
         }
@@ -109,7 +110,7 @@ impl Flight<'_> {
 
     /// Arrives at `t` in flight, so that what is still loading or blending there is as it would be.
     fn approach(&self, e: &mut Engine, t: f64) {
-        let n = 18;
+        let n = 9;
         self.load(e, (t - n as f64 / FINE).max(0.0));
         for i in (0..n).rev() {
             self.tiny.frame(e, self.route.pose(&e.system, (t - i as f64 / FINE).max(0.0)), 1.0 / FINE);
@@ -319,8 +320,10 @@ pub fn run(a: &Args) {
     let names: Vec<&str> = if pick == "all" { routes::ALL.iter().map(|r| r.0).collect() } else { pick.split(';').collect() };
     let (width, hz, out) = (a.num("width", 512.0) as u32, a.num("hz", 10.0), a.get("out", "out/continuity"));
     let most = a.num("events", 3.0) as usize;
+    // Jumps weaker than this are not worth a line.
+    let least = a.num("min", 1.0) as f32;
     let plant = a.get("plant", "");
-    println!("{:<9} {:>5} {:>6} {:>5} {:>8} {:>6}  worst jumps (x just visible @ seconds, cause, degrees wide)", "route", "pops", "worst", "swim", "shimmer", "eyes");
+    println!("{:<9} {:>5} {:>6} {:>5} {:>8} {:>6}  worst jumps (strength @ seconds, cause, degrees wide)", "route", "pops", "worst", "swim", "shimmer", "eyes");
     for name in names {
         let (route, len) = routes::by_name(name).expect("unknown route");
         let f = Flight {
@@ -329,6 +332,7 @@ pub fn run(a: &Args) {
             wide: View::wide(&g, width),
             tiny: View::wide(&g, 16),
             plant: plant.split_once(':').map(|(t, v)| (t.parse().expect("plant=SECONDS:VARIANT"), v.into())),
+            base: a.settings().variants.into(),
         };
         let (from, to) = (a.num("from", 0.0), a.num("to", len).min(len));
         let mut e = Engine::new(&g.device, &g.queue, FORMAT, a.settings());
@@ -338,17 +342,17 @@ pub fn run(a: &Args) {
         let mut maps = Vec::new();
         f.load(&mut e, from);
         f.fly(&mut e, &f.wide, from, 1.0 / hz, ((to - from) * hz).round() as usize, |_, s| maps.push(s.map));
-        let mut found: Vec<(usize, f32)> = sudden(&maps.iter().collect::<Vec<_>>()).into_iter().enumerate().filter(|(_, s)| s.1 > REPORT).map(|(i, s)| (i, s.1 * (maps[i].size(s.0) as f32).sqrt())).collect();
+        let mut found: Vec<(usize, f32)> = sudden(&maps.iter().collect::<Vec<_>>()).into_iter().enumerate().filter(|(_, s)| s.1 > least).map(|(i, s)| (i, s.1 * (maps[i].size(s.0) as f32).sqrt())).collect();
         found.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         drop(maps);
 
-        // Fine pass at the headset's frame rate. Then time slows down eightfold at each jump: a slide shrinks with
+        // Fine pass at the headset's frame rate. Then time slows down fivefold at each jump: a slide shrinks with
         // the step, a pop does not.
         let tries = found.len().min(most * 2 + 1);
         let mut jumps = Vec::new();
         for (i, _) in &found[..tries] {
             let mut j = f.jump(&mut e, from + *i as f64 / hz, 1.0 / hz);
-            if j.size < REPORT {
+            if j.size < least {
                 continue;
             }
             let start = j.t - 1.0 / FINE;
@@ -358,13 +362,9 @@ pub fn run(a: &Args) {
             f.fly(&mut e, &close, start, 1.0 / FINE, 1, |_, s| j.seen = s.map.at(spot));
             f.approach(&mut e, start);
             let mut slow = 0.0f32;
-            f.fly(&mut e, &close, start, 1.0 / FINE / 8.0, 8, |_, s| slow = slow.max(s.map.at(spot)));
-            if std::env::var("DBG").is_ok() {
-                println!("coarse {:.2} fine {:.2} size {:.1} {:?} close {:.1} slow {slow:.1}", from + *i as f64 / hz, j.t, j.size, j.spot, j.seen);
-                save_jump(&format!("/tmp/d/dbg-{:.2}.png", j.t), &j, f.wide.dims());
-            }
+            f.fly(&mut e, &close, start, 1.0 / FINE / 5.0, 5, |_, s| slow = slow.max(s.map.at(spot)));
             j.size = j.seen.max(slow);
-            if j.size < REPORT {
+            if j.size < least {
                 continue;
             }
             if slow < j.size * 0.5 {
@@ -380,15 +380,16 @@ pub fn run(a: &Args) {
         jumps.truncate(most);
 
         // Leave out one part of the world at a time: the jump goes away with its cause.
-        let all_on = e.renderer.variants;
+        let all_on = f.base.get();
         let mut causes = Vec::new();
         for j in &jumps {
             let start = j.t - 1.0 / FINE;
             f.approach(&mut e, start);
             let (close, spot) = f.wide.close_up(&g, j.spot);
             let mut left = |part: &str| {
-                e.renderer.variants = all_on;
-                e.renderer.variants.apply(part);
+                let mut v = all_on;
+                v.apply(part);
+                f.base.set(v);
                 let mut v = 0.0;
                 f.fly(&mut e, &close, start, 1.0 / FINE, 1, |_, s| v = s.map.at(spot));
                 v
@@ -403,7 +404,7 @@ pub fn run(a: &Args) {
                 }
             }
             causes.push(best.0);
-            e.renderer.variants = all_on;
+            f.base.set(all_on);
         }
         let mut text = Vec::new();
         for (j, c) in jumps.iter().zip(&causes) {
@@ -434,4 +435,26 @@ pub fn run(a: &Args) {
         );
     }
     println!("{:.0} s. Before and after pictures: {out}/ROUTE-SECONDS.png", started.elapsed().as_secs_f32());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const W: usize = 128;
+
+    fn wall(shift: usize) -> Light {
+        // A rough wall, seen `shift` pixels further left.
+        (0..W * W).map(|i| [0.2 + 0.1 * (((i % W + shift) * 3 / 7 + i / W / 5) * 7919 % 13) as f32 / 13.0; 3]).collect()
+    }
+
+    #[test]
+    fn eyes_agree_on_depth_but_not_on_something_only_one_sees() {
+        assert_eq!(unmatched(&wall(0), &wall(6), W), 0.0);
+        let mut r = wall(6);
+        for y in 40..72 {
+            r[y * W + 40..y * W + 72].fill([0.8; 3]);
+        }
+        let bad = unmatched(&wall(0), &r, W);
+        assert!((4.0..20.0).contains(&bad), "{bad} %");
+    }
 }

@@ -5,6 +5,8 @@
   check.py ASPECT ...      one part only, quicker while you work on it (names: check.py map)
   check.py all             every test, view, the browser build and the budget
   check.py budget          flies all routes and counts triangles and draw calls (about a minute)
+  check.py popping         looks for sudden changes while flying, and says what causes them (minutes without a graphics
+                           card; one flight only: check.py popping --route lowland). See docs/CONTINUITY.md
   check.py web             compiles the browser version, and runs it if the tools are there
   check.py map             which files, tests and views belong to which aspect
 
@@ -22,6 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "out" / "check"
 EXE = ".exe" if os.name == "nt" else ""
 LAB = ROOT / "target" / "debug" / f"pvu-lab{EXE}"
+CLEAR = 15  # strength of a pop that ColorVideoVDP sees as well, docs/CONTINUITY.md
 TRIANGLES, DRAWS = 1_200_000, 200  # docs/EXPERIMENTS.md, both eyes together
 VIEWS = "hover dusk pillars cave above orbit forest edge planet rings between moon".split()
 
@@ -179,6 +182,21 @@ def budget():
     return (1, text + "\nover budget: " + ", ".join(over)) if over or calls[0] > DRAWS else (0, text)
 
 
+def popping(pick):
+    flights = pick.split(",") if pick else "lowland ascent descent transfer pillars above".split()
+    job = lambda r: run(f"popping-{r}", [LAB, "continuity", f"route={r}", "hz=3", "width=384", "events=2", "moments=0", f"min={CLEAR}", f"out={OUT / 'popping'}"], LP_NUM_THREADS="1")
+    shutil.rmtree(OUT / "popping", ignore_errors=True)
+    with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        results = dict(zip(flights, pool.map(job, flights)))
+    if bad := next((t for ok, t in results.values() if not ok), None):
+        return 1, panic(bad)
+    found = [(float(v), kind, r, t, cause, wide) for r, (_, text) in results.items()
+             for kind, v, t, cause, wide in re.findall(r"(pop|swim) ([\d.]+)@([\d.]+) (\S+) ([\d.]+)", text)]
+    pops = sorted((f for f in found if f[1] == "pop" and f[0] >= CLEAR), reverse=True)
+    lines = [f"{r} {t} s: {cause}, strength {v:.0f}, {wide} degrees wide, out/check/popping/{r}-{t}.png" for v, _, r, t, cause, wide in pops[:4]]
+    return 0, "\n".join([f"{len({f[2] for f in pops})} of {len(flights)} flights have clear pops" + (", the worst:" if pops else "")] + lines)
+
+
 def web(full):
     ok, text = run("web", ["cargo", "check", "--target", "wasm32-unknown-unknown", "-p", "pvu-web", "--message-format", "short"])
     if not ok:
@@ -204,6 +222,7 @@ def main():
     p.add_argument("--views", default="")
     p.add_argument("--variant", default="")
     p.add_argument("--vs", default="")
+    p.add_argument("--route", default="")
     p.add_argument("--rows", type=int, default=3)
     p.add_argument("-h", "--help", action="store_true")
     a = p.parse_args()
@@ -213,7 +232,7 @@ def main():
         for name, (files, packages, views) in ASPECTS.items():
             print(f"{name}: {' '.join(files).replace(SHADERS, 'shaders/').replace('crates/', '')}\n    tests {' '.join(packages) or '-'}; views {views or '-'}")
         return print("Files listed nowhere count as shared. Shaders are in crates/render/shaders, the rest in crates/.")
-    known = [*ASPECTS, "all", "budget"]
+    known = [*ASPECTS, "all", "budget", "popping"]
     if bad := [w for w in a.what if w not in known]:
         sys.exit(f"unknown: {' '.join(bad)}. There are {' '.join(known)} map")
     OUT.mkdir(parents=True, exist_ok=True)
@@ -250,7 +269,7 @@ def main():
     # The first build of the old version takes a while, so it runs beside the rest.
     pool = concurrent.futures.ThreadPoolExecutor(1)
     waiting = pool.submit(base_views, base, views) if views and not a.variant and a.vs != "last" else None
-    native = bool(views or packages or {"all", "budget"} & set(a.what))
+    native = bool(views or packages or {"all", "budget", "popping"} & set(a.what))
     if native:
         ok, text = build("build")
         if not ok:
@@ -293,6 +312,10 @@ def main():
         level, text = budget()
         worse(level)
         say("budget", text)
+    if "popping" in a.what:
+        level, text = popping(a.route)
+        worse(level)
+        say("popping", text)
     if everything or "web" in picked:
         level, text = web("web" in picked or "all" in a.what)
         worse(level)

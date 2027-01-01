@@ -64,6 +64,8 @@ When two goals conflict, the lower number wins.
 - **Distance is painted.** Single trees end at 2.2 km, where the same woodland rule tints the ground instead. Cloud banks are
   pre-shaped cards (`render/src/banks.rs`) that fade out before they come close enough to look flat.
 
+- **Continuity is measured**, not assumed: `docs/CONTINUITY.md`.
+
 ## Known limits
 
 - Rivers are not built yet. Canyons are noise, not water. Caves exist only inside giant rocks.

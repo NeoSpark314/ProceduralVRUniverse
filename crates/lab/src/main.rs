@@ -43,7 +43,7 @@ impl Args {
         let bad = variants.apply(&self.get("variants", ""));
         assert!(bad.is_empty(), "unknown variants: {bad:?}");
         let stream = Config { range: self.num("range", Config::default().range), ..Default::default() };
-        Settings { seed: self.num("seed", 39.0) as u64, variants, stream, deterministic: true, ..Default::default() }
+        Settings { seed: self.num("seed", 39.0) as u64, variants, stream, samples: self.num("msaa", 4.0) as u32, deterministic: true, ..Default::default() }
     }
 }
 
