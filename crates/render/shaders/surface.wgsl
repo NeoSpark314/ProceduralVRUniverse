@@ -1,6 +1,6 @@
 // Surface colour from terrain attributes. Used by the terrain and by the distant-planet bake,
 // so a planet keeps its look from a dot in the sky to the ground.
-fn leaf_color(pal: array<vec4f, 8>) -> vec3f { return pal[0].rgb * vec3f(0.17, 0.33, 0.95); }
+fn leaf_color(pal: array<vec4f, 8>) -> vec3f { return pal[0].rgb * vec3f(0.32, 0.50, 0.95); }
 // Share of the ground that trees cover. The trees themselves use the same rule.
 fn woodland(temp: f32, moist: f32, slope: f32, h: f32, grove: f32) -> f32 {
     return smoothstep(0.38, 0.58, moist + (grove - 0.5) * 0.7) * smoothstep(0.26, 0.38, temp) * smoothstep(0.80, 0.93, slope) * smoothstep(6.0, 16.0, h);
@@ -17,7 +17,7 @@ fn rock_color(pal: array<vec4f, 8>, bands: f32, h: f32) -> vec3f {
     let i = floor(g1);
     let t = mix(layer_tone(i), layer_tone(i + 1.0), smoothstep(0.72, 1.0, g1 - i));
     let light = pal[2].rgb;
-    let dark = pal[2].rgb * vec3f(0.57, 0.46, 0.64);
+    let dark = mix(pal[2].rgb, pal[3].rgb, 0.55) * 0.85;
     var c = mix(light, dark, smoothstep(0.30, 0.75, t) * bands);
     return mix(c, mix(dark, pal[3].rgb, 0.7), smoothstep(0.80, 0.90, t) * bands);
 }

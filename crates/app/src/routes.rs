@@ -112,7 +112,7 @@ fn viewpoint(sys: &System, dusk: bool) -> View {
             }
             score += (sea_cover(home, up).min(0.7) + sea_cover(home, lead.dir).min(0.7)) as f64 * 6.0;
             if score > best.0 {
-                let height = (sea + 750.0).max(home.ground(up) + 250.0);
+                let height = (sea + 950.0).max(home.ground(up) + 250.0);
                 best = (score, View { up, flat, height, rock: lead.height });
             }
         }
@@ -177,7 +177,10 @@ fn lowland(sys: &System) -> (DVec3, DVec3) {
         let way = [0.0, 4.0, 8.0, 12.0, 16.0, 20.0].map(|km| along(up, flat, home.radius(), km * 1000.0).0);
         let cover = way.iter().map(|d| sea_cover(home, *d) as f64).sum::<f64>() / 6.0;
         let clear = rocks.iter().flat_map(|l| way.map(|w| (w - l.dir).length() * home.radius())).fold(f64::MAX, f64::min);
-        let score = c.moisture as f64 - cover * 2.0 + (clear / 9_000.0).min(1.0) * 3.0 - (c.height as f64 / 700.0);
+        let dry = way.iter().filter(|d| (20.0..1_300.0).contains(&home.ground(**d))).count() as f64;
+        let heights = way.map(|d| home.ground(d));
+        let relief = heights.iter().fold(0.0, |a: f64, h| a.max(*h)) - heights.iter().fold(f64::MAX, |a: f64, h| a.min(*h));
+        let score = (relief / 900.0).min(1.0) * 2.0 + dry * 0.6 + c.moisture as f64 - cover * 2.0 + (clear / 9_000.0).min(1.0) * 3.0 - (c.height as f64 / 700.0);
         if score > best.0 {
             best = (score, up, flat);
         }

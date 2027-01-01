@@ -17,6 +17,8 @@ fn swirl(d: vec3f, f: f32, k: f32) -> vec3f {
 fn sea_cover(d: vec3f) -> f32 {
     var p = d * 2.6 + 11.7; var a = 1.0; var s = 0.0;
     for (var i = 0; i < 3; i++) { s += a * n3(p); p = p * 2.1 + 3.3; a *= 0.5; }
+    // Finer shapes the CPU leaves out; `hidden_by_sea` keeps a margin for them.
+    for (var i = 0; i < 4; i++) { s += a * n3(p) * 0.9; p = p * 2.1 + 3.3; a *= 0.55; }
     return clamp(0.50 + s * 1.7, 0.0, 1.0);
 }
 @compute @workgroup_size(8, 8, 1)
@@ -76,6 +78,7 @@ fn planet(@builtin(global_invocation_id) id: vec3u) {
         // Same clouds statistics as the real layer, close enough from afar.
         let cl = smoothstep(0.62, 0.80, clamp(0.5 + fbm(swirl(d, 2.3, 0.35) * 3.1 + b.seed, 7u) * 1.25, 0.0, 1.0));
         c = mix(c, vec3f(0.8), cl * b.pal[0].w);
+        if (b.pal[1].w > 0.5) { c = mix(c, vec3f(0.80, 0.75, 0.66), smoothstep(0.47, 0.53, sea_cover(d))); }
     }
     textureStore(out_tex, id.xy, b.face_base + id.z, vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), 1.0));
 }

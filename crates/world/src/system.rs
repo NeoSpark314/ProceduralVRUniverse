@@ -180,7 +180,7 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             1.0,
             0.12,
             c(10.0e-6, 15.5e-6, 16.8e-6) * 1.75,
-            30.0e-6,
+            14.0e-6,
         ),
         Look::Lush => (
             Palette {
@@ -242,8 +242,8 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
         shape: Shape {
             radius: radius as f32,
             land_bias,
-            mountain_height: if matches!(look, Look::Pillars) { 1500.0 } else { 2600.0 },
-            hill_height: 520.0,
+            mountain_height: if matches!(look, Look::Pillars) { 4300.0 } else { 2600.0 },
+            hill_height: if matches!(look, Look::Pillars) { 900.0 } else { 520.0 },
             mesa_step: 420.0,
             mesa_amount: mesa,
             canyon_depth: 700.0,

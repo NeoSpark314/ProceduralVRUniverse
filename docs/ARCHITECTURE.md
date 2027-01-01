@@ -56,6 +56,9 @@ When two goals conflict, the lower number wins.
   neighbours first, so nothing pops. The same outlines serve as collision shape.
 - **The cloud sea is one solid surface** (`sea.wgsl`): a disc around the head, shaped and lit by a tile of cloud heaps.
   There is no stack of transparent layers. Mist inside it is folded into the haze of every vertex.
+- **A solid world from orbit to ground.** Real slopes vanish with distance, so some cues grow with it: relief in the light,
+  how high the clouds seem to float (their shadow on the ground), and how fast light falls off towards dusk. Each one
+  fades in by distance with `smoothstep`, never by switching, so there is no height where the picture changes.
 - **Shadows of the rocks are cached.** The sun does not move, so two shadow maps are redrawn only after the head has moved
   far across them.
 - **Distance is painted.** Single trees end at 2.2 km, where the same woodland rule tints the ground instead. Cloud banks are

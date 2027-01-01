@@ -306,7 +306,7 @@ impl Renderer {
         let candidates_bg = gpu::group(device, "tree candidates", &p.terrain_layout, &[scatter.as_entire_binding(), pool.as_entire_binding()]);
         use wgpu::BufferUsages as U;
         let trees = gpu::buffer(device, "trees", MAX_SCATTER as u64 * TREES_PER_PATCH as u64 * TREE_BYTES, U::STORAGE);
-        let tree_args = gpu::buffer(device, "tree count", 16, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
+        let tree_args = gpu::buffer(device, "tree count", 32, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let tree_seen = gpu::buffer(device, "tree culling", 144, U::UNIFORM | U::COPY_DST);
         let grow_bg = gpu::group(device, "grow trees", &p.grow_layout, &[trees.as_entire_binding(), tree_args.as_entire_binding(), tree_seen.as_entire_binding()]);
         let tree_bg = gpu::group(device, "trees", &p.card_layout, &[trees.as_entire_binding()]);
@@ -686,7 +686,7 @@ impl Renderer {
         if self.scatter_count > 0 {
             let v: Vec<GpuPatch> = frame.scatter[..self.scatter_count as usize].iter().map(GpuPatch::for_trees).collect();
             self.queue.write_buffer(&self.scatter, 0, bytemuck::cast_slice(&v));
-            self.queue.write_buffer(&self.tree_args, 0, bytemuck::cast_slice(&[TREE_VERTS, 0u32, 0, 0]));
+            self.queue.write_buffer(&self.tree_args, 0, bytemuck::cast_slice(&[TREE_VERTS, 0u32, 0, 0, 6, 0, 0, 0]));
             let mut seen = [0u32; 36];
             for (e, eye) in eyes.iter().enumerate() {
                 for (k, p) in eye.view.planes().iter().enumerate() {
@@ -768,11 +768,13 @@ impl Renderer {
             s.draw_calls += 1;
         }
         if body.is_some() && self.scatter_count > 0 {
-            pass.set_pipeline(&self.p.tree);
+            pass.set_pipeline(&self.p.tree_shade);
             pass.set_bind_group(2, &self.tree_bg, &[]);
+            pass.draw_indirect(&self.tree_args, 16);
+            pass.set_pipeline(&self.p.tree);
             pass.draw_indirect(&self.tree_args, 0);
             // The count comes back a few frames late.
-            s.triangles += self.tree_count * TREE_VERTS / 3;
+            s.triangles += self.tree_count * (TREE_VERTS + 6) / 3;
             s.draw_calls += 1;
         }
         let sea = body.is_some_and(|b| b.sea.is_some());

@@ -9,6 +9,13 @@ struct V {
     @location(6) light: vec3f,
     @location(7) @interpolate(flat) level: f32,
 }
+// One layer of rock: how its face leans up (ledge) or down (undercut), and its dark joint.
+fn layer_edge(x: f32) -> vec2f {
+    let i = floor(x); let f = x - i;
+    let cut = 0.3 + 0.4 * fract(sin(i * 12.9898) * 43758.5453);
+    let v = select(f / cut, (f - cut) / (1.0 - cut), f > cut);
+    return vec2f(smoothstep(0.78, 1.0, v) - (1.0 - smoothstep(0.0, 0.16, v)), 1.0 - smoothstep(0.0, 0.14, v));
+}
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V {
     let p = patches[ii];
@@ -69,14 +76,21 @@ fn fs(i: V) -> @location(0) vec4f {
     let small = textureSample(t_tile, rep, i.tile.zw);
     // Far away the repeating pattern would show as a grid, so it fades to its average.
     let plain = smoothstep(1800.0, 9000.0, dist);
-    let noise = mix(mix(big, small, 0.45), vec4f(0.5), plain);
+    // Broad patches of the same brushwork take over there, each kilometres wide.
+    let P = i.rel - g.planet.xyz;
+    var broad = vec4f(0.5);
+    if (plain > 0.0 && i.height > 0.0) {
+        let x = billow_at(P, sides(up), 31000.0, max(log2(dist * 0.0012 / 31000.0 * 512.0), 0.0));
+        broad = vec4f(x.height * 0.9, 0.5 + x.slope.x * 1.2, x.height, 0.5 + x.slope.z * 1.2);
+    }
+    let noise = mix(mix(big, small, 0.45), broad, plain);
     // Browsers only allow derivatives outside branches.
     let gx = dpdx(i.tile.zw); let gy = dpdy(i.tile.zw);
     let N = normalize(i.normal);
     let sun = g.sun.xyz;
     let mu = dot(up, sun);
     let amb = skylight(mu);
-    let sunlight = i.light * landmark_shadow(i.rel);
+    let sunlight = i.light * landmark_shadow(i.rel) * sea_shadow(up, max(i.height, 0.0), dist);
 
     var c: vec3f;
     if (i.height > 0.0) {
@@ -84,10 +98,23 @@ fn fs(i: V) -> @location(0) vec4f {
         let albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise, mix(big.y, 0.5, plain),
             mix(0.25, 0.85, smoothstep(g.style_b.z * 0.25, g.style_b.z * 0.95, dist)));
         let ao = 0.35 + 0.65 * i.material.w;
-        let diff = max(dot(N, sun), 0.0);
+        // Relief flattens with distance as the ground gets coarser; leaning its slopes more keeps it.
+        let L = normalize(N + (N - up * slope) * 1.8 * smoothstep(12000.0, 120000.0, dist));
+        // Steep ground is stacked rock, like the giant pillars: lit ledges, dark joints.
+        let steep = (1.0 - smoothstep(0.74, 0.90, slope)) * (1.0 - smoothstep(25000.0, 70000.0, dist));
+        var joint = 0.0;
+        var M = L;
+        if (steep > 0.0) {
+            let warp = (big.x - 0.5) * 40.0 * (1.0 - plain);
+            let a = layer_edge((i.height + warp) / 96.0);
+            let b = layer_edge((i.height + warp * 0.5) / 17.0) * (1.0 - smoothstep(700.0, 4000.0, dist));
+            M = normalize(L + up * (a.x * 0.75 + b.x * 0.4) * steep);
+            joint = (a.y * 0.5 + b.y * 0.35) * steep;
+        }
+        let diff = max(dot(M, sun), 0.0) * (1.0 - joint);
         // Warm light bounced from sunlit ground fills the shadows.
         let bounce = i.light * 0.10 * max(0.6 - 0.4 * dot(N, sun), 0.0) * max(dot(up, sun), 0.0);
-        c = albedo * (sunlight * SUN_POWER * diff * 0.30 * mix(ao, 1.0, 0.5) + (amb * (0.55 + 0.45 * slope) + bounce * SUN_POWER * 0.3) * ao);
+        c = albedo * (sunlight * SUN_POWER * diff * 0.30 * mix(ao, 1.0, 0.5) + (amb * (0.55 + 0.45 * slope) + bounce * SUN_POWER * 0.3) * ao * (1.0 - joint * 0.6));
     } else {
         let t = g.time.x;
         let r1 = textureSampleGrad(t_tile, rep, i.tile.zw + vec2f(t * 0.011, t * 0.007), gx, gy).xy;
@@ -107,6 +134,8 @@ fn fs(i: V) -> @location(0) vec4f {
         // Glowing water after sunset: bright along the shore, drifting veils further out.
         c += night_glow(mu) * (2.0 * exp(-depth / 4.0) + 0.55 * smoothstep(0.58, 0.76, noise.z + (r1.x - 0.5) * 0.3));
         c = mix(c, sky(lift).rgb, fres) + sunlight * glint * SUN_POWER * 0.9 * (0.2 + fres);
+        // From high above the sun paints a broad, soft path on the water.
+        c += sunlight * SUN_POWER * vec3f(0.060, 0.052, 0.040) * pow(max(dot(reflect(dir, up), sun), 0.0), 9.0) * smoothstep(8000.0, 90000.0, dist);
         // Foam lines that roll in along the shore.
         let wave = sin(depth * 0.55 - t * 0.9 + noise.y * 9.0) * 0.5 + 0.5;
         let foam = smoothstep(9.0, 0.5, depth) * smoothstep(0.55, 0.85, wave * 0.6 + mix(small.z, 0.5, smoothstep(150.0, 1600.0, dist)) * 0.6) + smoothstep(1.6, 0.2, depth) * 0.8;

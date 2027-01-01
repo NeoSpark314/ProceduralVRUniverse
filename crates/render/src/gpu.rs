@@ -266,6 +266,7 @@ pub fn bake(device: &wgpu::Device, queue: &wgpu::Queue, tex: &Textures, system: 
         let p = &b.palette;
         let mut pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
         pal[0][3] = if b.kind == Kind::Terrain { b.atmosphere.clouds } else { 0.0 };
+        pal[1][3] = b.sea.is_some() as u32 as f32;
         for mip in 0..BODY_MIPS {
             run(&planet, &tex.bodies_tex, mip, Bake { shape: i as u32, face_base: i as u32 * 6, seed: (b.seed % 997) as f32 * 0.73, res: (BODY_RES >> mip) as f32, pal });
         }
