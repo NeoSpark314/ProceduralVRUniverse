@@ -88,6 +88,8 @@ fn fs(i: V) -> @location(0) vec4f {
     let big = textureSample(t_tile, rep, i.tile.xy);
     let small = textureSample(t_tile, rep, i.tile.zw);
     let noise = mix(big, small, 0.45);
+    // Browsers only allow derivatives outside branches.
+    let gx = dpdx(i.tile.zw); let gy = dpdy(i.tile.zw);
     let N = normalize(i.normal);
     let sun = g.sun.xyz;
     let day = smoothstep(-0.18, 0.25, dot(up, sun));
@@ -104,8 +106,8 @@ fn fs(i: V) -> @location(0) vec4f {
         c = albedo * (i.light * SUN_POWER * diff * 0.30 * mix(ao, 1.0, 0.5) + (amb * (0.55 + 0.45 * slope) + bounce * SUN_POWER * 0.3) * ao);
     } else {
         let t = g.time.x;
-        let r1 = textureSample(t_tile, rep, i.tile.zw + vec2f(t * 0.011, t * 0.007)).xy;
-        let r2 = textureSample(t_tile, rep, i.tile.zw * 0.37 - vec2f(t * 0.005, t * 0.009)).zw;
+        let r1 = textureSampleGrad(t_tile, rep, i.tile.zw + vec2f(t * 0.011, t * 0.007), gx, gy).xy;
+        let r2 = textureSampleGrad(t_tile, rep, i.tile.zw * 0.37 - vec2f(t * 0.005, t * 0.009), gx * 0.37, gy * 0.37).zw;
         let calm = 1.0 / (1.0 + dist * 0.00015);
         let q = (r1 + r2 - 1.0) * (0.05 + 0.14 * calm);
         let side = normalize(cross(up, vec3f(0.31, 0.77, 0.56)));

@@ -151,8 +151,8 @@ fn ring_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 fn ring_fs(i: RingV) -> @location(0) vec4f {
     let b = bodies[i.id];
     let x = (length(i.p) - b.ring_in) / (b.ring_out - b.ring_in);
-    if (x < 0.0 || x > 1.0) { discard; }
     let band = ring_band(x, log2(max(fwidth(x), 1e-5) * 256.0));
+    if (x < 0.0 || x > 1.0) { discard; }
     let sun = sun_at(b.center);
     // Shadow of the planet on its rings.
     let along = dot(i.p, sun);
