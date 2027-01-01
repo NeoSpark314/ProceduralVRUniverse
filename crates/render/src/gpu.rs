@@ -16,6 +16,9 @@ const SPACE_RES: u32 = 256;
 const BODY_RES: u32 = 256;
 const BODY_MIPS: u32 = 6;
 const TILE_RES: u32 = 256;
+pub const SHADE_RES: u32 = 2048;
+const BILLOW_RES: u32 = 512;
+const BILLOW_MIPS: u32 = 8;
 const CARD_RES: u32 = 256;
 const CARD_MIPS: u32 = 5;
 
@@ -58,6 +61,12 @@ pub struct Textures {
     pub tile: wgpu::TextureView,
     pub space: wgpu::TextureView,
     pub cards: wgpu::TextureView,
+    pub billow: wgpu::TextureView,
+    /// Landmark shadows: a fine map near the head and a wide one.
+    pub shade: wgpu::TextureView,
+    pub shade_layers: [wgpu::TextureView; 2],
+    pub dummy_shade: wgpu::TextureView,
+    pub compare: wgpu::Sampler,
     pub bodies: wgpu::TextureView,
     pub dummy_2d: wgpu::TextureView,
     pub dummy_3d: wgpu::TextureView,
@@ -65,6 +74,7 @@ pub struct Textures {
     pub dummy_out_3d: wgpu::TextureView,
     clouds_tex: wgpu::Texture,
     cards_tex: wgpu::Texture,
+    billow_tex: wgpu::Texture,
     space_tex: wgpu::Texture,
     bodies_tex: wgpu::Texture,
 }
@@ -103,6 +113,10 @@ impl Textures {
         let space_tex = tex("space", (SPACE_RES, SPACE_RES, 6), false, 1, F::Rgba8Unorm, lut);
         let bodies_tex = tex("bodies", (BODY_RES, BODY_RES, 6 * MAX_BODIES as u32), false, BODY_MIPS, F::Rgba8Unorm, lut);
         let cards_tex = tex("cloud cards", (CARD_RES, CARD_RES, 6), false, CARD_MIPS, F::Rgba8Unorm, lut);
+        let billow_tex = tex("billows", (BILLOW_RES, BILLOW_RES, 1), false, BILLOW_MIPS, F::Rgba8Unorm, lut);
+        let depth = U::TEXTURE_BINDING | U::RENDER_ATTACHMENT;
+        let shade_tex = tex("landmark shadows", (SHADE_RES, SHADE_RES, 2), false, 1, crate::DEPTH, depth);
+        let dummy_shade = tex("dummy", (1, 1, 2), false, 1, crate::DEPTH, depth);
         let tile = tex("tile", (TILE_RES, TILE_RES, 1), false, TILE_RES.ilog2() + 1, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
         fill_tile(queue, &tile);
         Self {
@@ -115,6 +129,16 @@ impl Textures {
             tile: view(&tile, D::D2),
             space: view(&space_tex, D::Cube),
             cards: view(&cards_tex, D::D2Array),
+            billow: view(&billow_tex, D::D2Array),
+            shade: view(&shade_tex, D::D2Array),
+            shade_layers: [0, 1].map(|i| shade_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(D::D2), base_array_layer: i, array_layer_count: Some(1), ..Default::default() })),
+            dummy_shade: view(&dummy_shade, D::D2Array),
+            compare: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                compare: Some(wgpu::CompareFunction::GreaterEqual),
+                ..Default::default()
+            }),
             bodies: view(&bodies_tex, D::CubeArray),
             dummy_2d: view(&tex("dummy", (1, 1, 1), false, 1, F::Rgba16Float, lut), D::D2),
             dummy_3d: view(&tex("dummy", (1, 1, 1), true, 1, F::Rgba16Float, lut), D::D3),
@@ -122,6 +146,7 @@ impl Textures {
             dummy_out_3d: view(&tex("dummy", (1, 1, 1), true, 1, F::Rgba16Float, lut), D::D3),
             clouds_tex,
             cards_tex,
+            billow_tex,
             space_tex,
             bodies_tex,
         }
@@ -231,6 +256,10 @@ pub fn bake(device: &wgpu::Device, queue: &wgpu::Queue, tex: &Textures, system: 
     let cards = compute(device, &pl, &module, "cards");
     for mip in 0..CARD_MIPS {
         run(&cards, &tex.cards_tex, mip, Bake { res: (CARD_RES >> mip) as f32, ..base });
+    }
+    let billows = compute(device, &pl, &module, "billows");
+    for mip in 0..BILLOW_MIPS {
+        run(&billows, &tex.billow_tex, mip, Bake { res: (BILLOW_RES >> mip) as f32, ..base });
     }
     let planet = compute(device, &pl, &module, "planet");
     for (i, b) in system.bodies[..n].iter().enumerate() {

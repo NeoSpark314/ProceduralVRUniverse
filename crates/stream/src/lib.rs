@@ -35,7 +35,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1900.0, max_scatter: 96 }
+        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96 }
     }
 }
 

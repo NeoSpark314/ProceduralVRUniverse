@@ -1,5 +1,5 @@
 //! The look, in one place. Planet palettes and air live in `system.rs`; what is shared by all planets lives here.
-//! The target is "Painted monuments": soft painterly light, lone giant peaks, terraced rock and a glowing dusk.
+//! The target is "Cloud pillars": few colours, one family of shapes and one strong idea of light per planet.
 use glam::Vec3;
 
 #[derive(Clone, Copy, Debug)]
@@ -34,8 +34,8 @@ impl Default for Style {
             strata: 0.9,
             tree_size: 1.0,
             ambient: 1.15,
-            skylight: Vec3::new(0.28, 0.47, 1.0),
-            dusk: Vec3::new(1.50, 0.66, 2.0),
+            skylight: Vec3::new(0.42, 0.74, 0.86),
+            dusk: Vec3::new(1.70, 0.92, 0.95),
             glow: Vec3::new(0.03, 0.87, 0.69),
         }
     }

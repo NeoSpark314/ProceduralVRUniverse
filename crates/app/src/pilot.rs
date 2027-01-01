@@ -48,6 +48,19 @@ impl Pilot {
         self.velocity += (want - self.velocity) * (1.0 - (-dt * 1.6).exp());
         self.position += self.velocity * dt;
 
+        // Slide along giant rocks.
+        if sys.nearest(self.position) == sys.home {
+            let solid = |p: DVec3| sys.rocks.solid(b.radius(), p - b.position, 12.0);
+            if solid(self.position) {
+                let old = b.position + rel;
+                let free: DVec3 = [DVec3::X, DVec3::NEG_X, DVec3::Y, DVec3::NEG_Y, DVec3::Z, DVec3::NEG_Z].into_iter().filter(|d| !solid(self.position + *d * 40.0)).sum();
+                let n = free.normalize_or(up);
+                self.velocity -= n * self.velocity.dot(n).min(0.0);
+                let slid = old + self.velocity * dt;
+                self.position = if solid(slid) { old } else { slid };
+            }
+        }
+
         // Follow the curve of the planet and level the wings near the ground.
         let rel = self.position - b.position;
         let new_up = rel.normalize();

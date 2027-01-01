@@ -67,8 +67,8 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let mu = dot(up, g.sun.xyz);
     t.glow = pack4x8unorm(vec4f(night_glow(mu) * mix(vec3f(1.0), vec3f(9.0, 0.22, 0.55), warm) * step(0.62, fract(r1.y * 13.0)) * 0.9, 0.0));
     // One haze and light value serves the whole tree.
-    let haze = air(foot / dist, dist);
-    let light = sun_light(h, mu) * cloud_shadow(up, h);
+    let haze = veil(foot, h);
+    let light = sun_light(h, mu) * cloud_shadow(up, h) * landmark_shadow(foot);
     t.haze = vec2u(pack2x16float(haze.xy), pack2x16float(haze.zw));
     t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, 0.0)));
     let n = atomicAdd(&args.instances, 1u);

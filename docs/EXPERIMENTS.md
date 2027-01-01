@@ -56,9 +56,11 @@ Cloud banks showed no clear cost.
 | 2027-01-01 | List the trees that grow and are in view in a compute pass, then draw them indirectly | Same picture (1 of 518,400 pixels differs clearly). Worst frame, two eyes: lowland 1.31 to 1.19 million triangles, dusk 1.53 to 1.42. Haze and light once per tree instead of per vertex. GPU time to be measured | yes |
 | 2027-01-01 | Terrain `range` 4.5 to 3.6, morphing from 0.9 of a level's range instead of 0.85 | RTX 6000 Ada at 3360 x 3520 per eye: range 3.5 was 12% faster in hover, unclear elsewhere. Worst triangles, two eyes: dusk 1.45 to 1.15 million, lowland 1.20 to 1.00, hover 0.96, transfer 1.06. Fine ledges on distant rock get smoother | yes |
 | 2027-01-01 | Trees borrow coarser ground where the terrain is coarse | Trees no longer vanish in patches when terrain detail drops | yes |
+| 2027-01-01 | "Cloud pillars": giant rocks, cloud sea, cached rock shadows | Worst triangles, two eyes, 50 frames, software run: lowland 1.20 million (tree range cut from 1900 to 1750 m, sea disc from 128 x 96 to 112 x 64 to stay within 1.2), transfer about 1.11, pillars 0.49, cave 0.53. GPU time to be measured with `sea=off` and `rocks=off` | yes |
 
 ## Worth trying next
 
+- Skip terrain and trees hidden under the closed cloud sea.
 - Patches of 16 or 64 quads per side.
 - A smaller `range` in `stream::Config`: fewer triangles, until neighbouring levels start to show.
 - 16-bit maths in fragment shaders (`shader-f16`).

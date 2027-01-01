@@ -2,6 +2,7 @@
 //! allocated after start-up except when the render size changes.
 mod banks;
 mod gpu;
+mod landmarks;
 mod pipelines;
 mod uniforms;
 
@@ -44,11 +45,15 @@ pub struct Variants {
     pub trees: bool,
     /// Towering cloud banks in the distance.
     pub banks: bool,
+    /// The cloud sea's surface.
+    pub sea: bool,
+    /// Giant rocks, their plants and waterfalls.
+    pub rocks: bool,
     pub debug_levels: bool,
 }
 impl Default for Variants {
     fn default() -> Self {
-        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, banks: true, debug_levels: false }
+        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, banks: true, sea: true, rocks: true, debug_levels: false }
     }
 }
 impl Variants {
@@ -67,6 +72,10 @@ impl Variants {
                 "trees=off" => self.trees = false,
                 "banks=on" => self.banks = true,
                 "banks=off" => self.banks = false,
+                "sea=on" => self.sea = true,
+                "sea=off" => self.sea = false,
+                "rocks=on" => self.rocks = true,
+                "rocks=off" => self.rocks = false,
                 "levels=on" => self.debug_levels = true,
                 "levels=off" => self.debug_levels = false,
                 _ => bad.push(part.to_string()),
@@ -193,6 +202,11 @@ pub struct Renderer {
     /// How many trees recent frames drew, for the statistics.
     tree_counts: Vec<(wgpu::Buffer, Arc<Mutex<MapState>>)>,
     tree_count: u32,
+    landmarks: landmarks::Landmarks,
+    shade_bg: wgpu::BindGroup,
+    shade_layers: [wgpu::TextureView; 2],
+    sea_indices: wgpu::Buffer,
+    sea_count: u32,
     banks: banks::Banks,
     card_buf: wgpu::Buffer,
     card_bg: wgpu::BindGroup,
@@ -248,7 +262,7 @@ impl Renderer {
         let indices = gpu::buffer(device, "indices", (index_data.len() * 2) as u64, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST);
         queue.write_buffer(&indices, 0, bytemuck::cast_slice(&index_data));
 
-        let frame_group = |trans: &wgpu::TextureView, sky: &wgpu::TextureView, air: &wgpu::TextureView| {
+        let frame_group = |trans: &wgpu::TextureView, sky: &wgpu::TextureView, air: &wgpu::TextureView, shade: &wgpu::TextureView| {
             use wgpu::BindingResource::{Sampler, TextureView};
             gpu::group(device, "frame", &p.frame_layout, &[
                 globals.as_entire_binding(),
@@ -263,12 +277,17 @@ impl Renderer {
                 TextureView(&tex.bodies),
                 bodies.as_entire_binding(),
                 TextureView(&tex.cards),
+                TextureView(&tex.billow),
+                TextureView(shade),
+                Sampler(&tex.compare),
             ])
         };
-        let frame_bg = frame_group(&tex.transmittance, &tex.sky, &tex.air);
+        let frame_bg = frame_group(&tex.transmittance, &tex.sky, &tex.air, &tex.shade);
+        // For drawing the shadow maps, which the main group reads.
+        let shade_bg = frame_group(&tex.transmittance, &tex.sky, &tex.air, &tex.dummy_shade);
         let lut_bg = [
-            frame_group(&tex.dummy_2d, &tex.dummy_2d, &tex.dummy_3d),
-            frame_group(&tex.transmittance, &tex.dummy_2d, &tex.dummy_3d),
+            frame_group(&tex.dummy_2d, &tex.dummy_2d, &tex.dummy_3d, &tex.dummy_shade),
+            frame_group(&tex.transmittance, &tex.dummy_2d, &tex.dummy_3d, &tex.dummy_shade),
         ];
         // A texture cannot be read and written in one dispatch, so each step sees stand-ins for the rest.
         let lut_out = [[&tex.transmittance, &tex.dummy_out_2d, &tex.dummy_out_3d], [&tex.dummy_out_2d, &tex.sky, &tex.air]]
@@ -291,6 +310,11 @@ impl Renderer {
 
         let card_buf = gpu::buffer(device, "cloud cards", (size_of::<banks::Card>() * banks::MAX_CARDS) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let card_bg = gpu::group(device, "cloud cards", &p.card_layout, &[card_buf.as_entire_binding()]);
+
+        let landmarks = landmarks::Landmarks::new(device, queue, &p.rock_layout, system.seed);
+        let sea = sea_indices();
+        let sea_indices = gpu::buffer(device, "cloud sea indices", (sea.len() * 2) as u64, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST);
+        queue.write_buffer(&sea_indices, 0, bytemuck::cast_slice(&sea));
 
         gpu::bake(device, queue, &tex, system);
 
@@ -345,6 +369,11 @@ impl Renderer {
             tree_seen,
             tree_counts,
             tree_count: 0,
+            landmarks,
+            shade_bg,
+            shade_layers: tex.shade_layers,
+            sea_indices,
+            sea_count: sea.len() as u32,
             banks: Default::default(),
             card_buf,
             card_bg,
@@ -438,8 +467,15 @@ impl Renderer {
         if let (true, Some(b)) = (new_planet, body) {
             self.gen.set_shape(&self.queue, &b.shape);
             self.banks = banks::Banks::new(b);
+            self.landmarks.set_planet(b);
         }
 
+        if let Some(b) = body {
+            let sun = (-b.position).normalize();
+            let x = sun.any_orthonormal_vector();
+            let planes: Vec<_> = eyes.iter().map(|e| e.view.planes()).collect();
+            self.landmarks.update(&self.queue, frame.head - b.position, b.radius(), [sun, x, sun.cross(x)], &planes);
+        }
         self.write_uniforms(frame, body, eyes);
         self.write_scatter(frame, eyes);
         self.card_count = 0;
@@ -455,6 +491,28 @@ impl Renderer {
             Some(b) if !frame.requests.is_empty() => self.generate(&mut enc, b, frame.requests),
             _ => None,
         };
+        for &(map, first, count) in &self.landmarks.shade_draws {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("landmark shadows"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shade_layers[map],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let l = &self.landmarks;
+            let (start, n) = l.versions[map];
+            pass.set_pipeline(&self.p.rock_shadow);
+            pass.set_bind_group(0, &self.shade_bg, &[]);
+            pass.set_bind_group(1, &self.view_bg, &[0]);
+            pass.set_bind_group(2, &l.shadow_bind, &[]);
+            pass.set_index_buffer(l.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(start..start + n, 0, first..first + count);
+        }
         if body.is_some() {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("atmosphere"), timestamp_writes: self.stamp(1) });
             if new_planet {
@@ -478,7 +536,7 @@ impl Renderer {
             }
         }
         for (i, eye) in eyes.iter().enumerate() {
-            self.draw_eye(&mut enc, i, eye, frame, body, others);
+            self.draw_eye(&mut enc, i, eye, body, others);
         }
         let counted = (self.scatter_count > 0).then(|| self.tree_counts.iter().position(|(_, s)| *s.lock().unwrap() == MapState::Idle)).flatten();
         if let Some(i) = counted {
@@ -594,6 +652,13 @@ impl Renderer {
             // Eyes adapt when the light fades.
             let dusk = (1.0 - (sun_b.dot(up) as f32 + 0.02) / 0.22).clamp(0.0, 1.0) * (1.0 - alt as f32 / a.thickness).clamp(0.0, 1.0);
             g.time[1] *= 1.0 + 0.8 * dusk;
+            if let Some(sea) = b.sea {
+                let x = sun_b.any_orthonormal_vector();
+                g.sea = [sea as f32, 420.0, 1.0, 1.0];
+                g.sun_x = x.as_vec3().extend(0.0).to_array();
+                g.sun_y = sun_b.cross(x).as_vec3().extend(0.0).to_array();
+                g.shade = self.landmarks.shade;
+            }
             let p = &b.palette;
             g.pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
         }
@@ -660,7 +725,7 @@ impl Renderer {
         (list.len() as u32, ringed as u32)
     }
 
-    fn draw_eye(&mut self, enc: &mut wgpu::CommandEncoder, i: usize, eye: &Eye, frame: &Frame, body: Option<&Body>, (bodies, ringed): (u32, u32)) {
+    fn draw_eye(&mut self, enc: &mut wgpu::CommandEncoder, i: usize, eye: &Eye, body: Option<&Body>, (bodies, ringed): (u32, u32)) {
         let t = self.targets.as_ref().unwrap();
         let (view, resolve) = if self.samples > 1 { (&t.color, Some(eye.target)) } else { (eye.target, None) };
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -705,6 +770,25 @@ impl Renderer {
             s.triangles += self.tree_count * TREE_VERTS / 3;
             s.draw_calls += 1;
         }
+        let sea = body.is_some_and(|b| b.sea.is_some());
+        if sea && self.variants.rocks {
+            let l = &self.landmarks;
+            pass.set_bind_group(2, &l.bind, &[]);
+            pass.set_index_buffer(l.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_pipeline(&self.p.rock);
+            for &(v, first, count) in &l.draws {
+                let (start, n) = l.versions[v];
+                pass.draw_indexed(start..start + n, 0, first..first + count);
+                s.triangles += n / 3 * count;
+                s.draw_calls += 1;
+            }
+            pass.set_pipeline(&self.p.plant);
+            for &((start, n), i) in &l.plant_draws {
+                pass.draw(start..start + n, i..i + 1);
+                s.triangles += n / 3;
+                s.draw_calls += 1;
+            }
+        }
         pass.set_pipeline(&self.p.body);
         for b in 0..bodies {
             let n = self.body_grids[b as usize];
@@ -729,6 +813,13 @@ impl Renderer {
             s.triangles += 6 * 48 * 48 * 2;
             s.draw_calls += 1;
         }
+        if sea && self.variants.sea {
+            pass.set_pipeline(&self.p.sea);
+            pass.set_index_buffer(self.sea_indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed(0..self.sea_count, 0, 0..1);
+            s.triangles += self.sea_count / 3;
+            s.draw_calls += 1;
+        }
         if self.card_count > 0 {
             pass.set_pipeline(&self.p.card);
             pass.set_bind_group(2, &self.card_bg, &[]);
@@ -736,7 +827,16 @@ impl Renderer {
             s.triangles += self.card_count * 2;
             s.draw_calls += 1;
         }
-        let _ = frame;
+        if sea && self.variants.rocks {
+            let l = &self.landmarks;
+            pass.set_pipeline(&self.p.falls);
+            pass.set_bind_group(2, &l.bind, &[]);
+            for &((start, n), i) in &l.falls_draws {
+                pass.draw(start..start + n, i..i + 1);
+                s.triangles += n / 3;
+                s.draw_calls += 1;
+            }
+        }
     }
 
     fn ensure_targets(&mut self, size: (u32, u32)) {
@@ -774,6 +874,18 @@ fn map(buf: &wgpu::Buffer, state: &Arc<Mutex<MapState>>) {
     buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         *s.lock().unwrap() = if r.is_ok() { MapState::Done } else { MapState::Waiting };
     });
+}
+
+/// A disc of 112 spokes and 64 rings, nearest ring first.
+fn sea_indices() -> Vec<u16> {
+    let (spokes, rings) = (112u16, 64u16);
+    let side = spokes + 1;
+    (0..rings)
+        .flat_map(|j| (0..spokes).flat_map(move |i| {
+            let a = j * side + i;
+            [a, a + 1, a + side, a + 1, a + side + 1, a + side]
+        }))
+        .collect()
 }
 
 /// Shared index buffer: the grid first, then the skirts.

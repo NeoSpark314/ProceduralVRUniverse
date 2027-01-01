@@ -13,6 +13,12 @@ fn swirl(d: vec3f, f: f32, k: f32) -> vec3f {
     return d + vec3f(fbm(d * f + 5.3, 4u), fbm(d * f + 41.7, 4u), fbm(d * f - 23.9, 4u)) * k;
 }
 
+// Mirrors crates/world/src/system.rs::sea_cover.
+fn sea_cover(d: vec3f) -> f32 {
+    var p = d * 2.6 + 11.7; var a = 1.0; var s = 0.0;
+    for (var i = 0; i < 3; i++) { s += a * n3(p); p = p * 2.1 + 3.3; a *= 0.5; }
+    return clamp(0.50 + s * 1.7, 0.0, 1.0);
+}
 @compute @workgroup_size(8, 8, 1)
 fn clouds(@builtin(global_invocation_id) id: vec3u) {
     let d = face_dir(id.z, (vec2f(id.xy) + 0.5) / b.res);
@@ -23,7 +29,7 @@ fn clouds(@builtin(global_invocation_id) id: vec3u) {
     let bank = fbm(q * 9.0 - b.seed, 6u);
     let r = clamp(0.47 + weather * 0.95 + (puff - 0.6) * 0.32 + bank * 0.35, 0.0, 1.0);
     let g1 = clamp(0.5 + fbm(q * 6.0 + 77.0, 6u) * 1.2, 0.0, 1.0);
-    textureStore(out_tex, id.xy, id.z, vec4f(r, g1, 0.0, 1.0));
+    textureStore(out_tex, id.xy, id.z, vec4f(r, g1, sea_cover(d), 1.0));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -133,4 +139,41 @@ fn cards(@builtin(global_invocation_id) id: vec3u) {
     let alpha = solid * smoothstep(0.03, 0.15, p0.y + 0.05 * f0) * smoothstep(0.0, 0.03, min(uv.x, 1.0 - uv.x));
     let sky_light = clamp(0.95 * smoothstep(0.05, 0.50, p0.y) + 0.10 + 0.12 * (f0 - 0.3), 0.0, 1.0);
     textureStore(out_tex, id.xy, id.z, vec4f(n.xy * 0.5 + 0.5, sky_light, alpha));
+}
+
+// Billows of the cloud sea, a seamless tile: height, slope, and a finer pattern.
+fn domes(p: vec2f, cells: i32, salt: i32) -> f32 {
+    let q = p * f32(cells);
+    let c = vec2i(floor(q));
+    var top = 0.0;
+    for (var j = -1; j <= 1; j++) { for (var i = -1; i <= 1; i++) {
+        let k = c + vec2i(i, j);
+        let w = ((k % cells) + cells) % cells;
+        let h = hash3(vec3i(w, salt));
+        let at = vec2f(k) + vec2f(f32(h & 255u), f32((h >> 8u) & 255u)) / 255.0;
+        let r = 0.65 + 0.45 * f32((h >> 16u) & 255u) / 255.0;
+        let d = (q - at) / r;
+        // Round heads with creases between them, like cauliflower.
+        top = max(top, sqrt(max(1.0 - dot(d, d), 0.0)));
+    } }
+    return top;
+}
+fn billow(p: vec2f) -> f32 {
+    // Bent coordinates, so the heaps are not round.
+    let t = p * 2.0 * 3.14159265;
+    let q = p + vec2f(sin(t.y * 2.0 + 1.0) + sin(t.y * 5.0 + t.x), sin(t.x * 2.0) + sin(t.x * 5.0 - t.y * 2.0)) * 0.018;
+    var s = domes(q, 5, 3) * (0.55 + 0.25 * sin(t.x + 1.0) * sin(t.y));
+    if (b.res > 40.0) { s += domes(q + 0.37, 11, 5) * 0.27; }
+    if (b.res > 90.0) { s += domes(q + 0.11, 25, 7) * 0.13; }
+    if (b.res > 200.0) { s += domes(p + 0.71, 53, 9) * 0.06; }
+    return s;
+}
+@compute @workgroup_size(8, 8, 1)
+fn billows(@builtin(global_invocation_id) id: vec3u) {
+    if (id.z > 0u || f32(id.x) >= b.res || f32(id.y) >= b.res) { return; }
+    let p = (vec2f(id.xy) + 0.5) / b.res;
+    let e = 1.0 / b.res;
+    let h = billow(p);
+    let g2 = vec2f(billow(p + vec2f(e, 0.0)) - billow(p - vec2f(e, 0.0)), billow(p + vec2f(0.0, e)) - billow(p - vec2f(0.0, e))) / (2.0 * e);
+    textureStore(out_tex, id.xy, 0u, vec4f(h * 0.8, clamp(g2 / 24.0 + 0.5, vec2f(0.0), vec2f(1.0)), 1.0));
 }

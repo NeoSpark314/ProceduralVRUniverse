@@ -14,6 +14,10 @@ struct Globals {
     style_b: vec4f,   // rock bands, tree size, how far trees reach
     dusk: vec4f,      // colour of haze and shade around sunset
     glow: vec4f,      // light from water and some trees after sunset
+    sea: vec4f,       // height of the cloud sea, height of its billows, there is one (0/1)
+    sun_x: vec4f,     // two axes across the sunlight, for shadow maps
+    sun_y: vec4f,
+    shade: array<vec4f, 2>, // per shadow map: 1 / half size, offsets along sun_x, sun_y and sun
     pal: array<vec4f, 8>, // lush, dry, rock, strata, sand, snow, shallow, deep
 }
 struct Body {
@@ -36,6 +40,9 @@ struct View { view_proj: mat4x4f, eye: vec4f }
 @group(0) @binding(9) var t_bodies: texture_cube_array<f32>;
 @group(0) @binding(10) var<uniform> bodies: array<Body, 8>;
 @group(0) @binding(11) var t_cards: texture_2d_array<f32>;
+@group(0) @binding(12) var t_billow: texture_2d_array<f32>;
+@group(0) @binding(13) var t_shade: texture_depth_2d_array;
+@group(0) @binding(14) var cmp: sampler_comparison;
 @group(1) @binding(0) var<uniform> view: View;
 
 const PI = 3.14159265;
@@ -54,6 +61,49 @@ fn skylight(mu: f32) -> vec3f {
     return mix(g.ambient.rgb, g.dusk.rgb * 0.55, duskness(mu)) * smoothstep(-0.20, 0.22, mu) + vec3f(0.010, 0.010, 0.026);
 }
 fn night_glow(mu: f32) -> vec3f { return g.glow.rgb * (1.0 - smoothstep(-0.02, 0.13, mu)); }
+// Depth range of the shadow maps, metres to both sides of their centre.
+const SHADE_DEPTH = 500000.0;
+// 1 where sunlight reaches a point past the landmarks. Two maps: a fine one near, a wide one beyond.
+fn landmark_shadow(rel: vec3f) -> f32 {
+    if (g.sea.z < 0.5) { return 1.0; }
+    let p = vec3f(dot(rel, g.sun_x.xyz), dot(rel, g.sun_y.xyz), dot(rel, g.sun.xyz));
+    var out = 1.0;
+    for (var i = 0u; i < 2u; i++) {
+        let m = g.shade[i];
+        let q = (p.xy + m.yz) * m.x;
+        if (max(abs(q.x), abs(q.y)) < 0.97) {
+            let z = 0.5 + (p.z + m.w) / (2.0 * SHADE_DEPTH) + 0.0017 / (m.x * SHADE_DEPTH);
+            return textureSampleCompareLevel(t_shade, cmp, vec2f(q.x, -q.y) * 0.5 + 0.5, i, z);
+        }
+    }
+    return out;
+}
+fn sea_cover(radial: vec3f) -> f32 { return textureSampleLevel(t_cloud, lin, radial, 0.0).b; }
+const CLOUD_TINT = vec3f(1.04, 0.96, 0.84);
+// Colour of cloud seen from inside or as a soft edge.
+fn mist_color(radial: vec3f) -> vec3f {
+    let mu = dot(radial, g.sun.xyz);
+    return sun_light(g.sea.x, mu) * SUN_POWER * 0.13 * CLOUD_TINT + skylight(mu) * 0.7;
+}
+// Air over a cloud sea is clearer than it should be: far rocks and the ground seen from orbit keep
+// their colour, while the horizon still fades.
+fn clear_air(dir: vec3f, dist: f32) -> vec4f {
+    let level = 1.0 - smoothstep(0.08, 0.45, -dot(dir, g.up.xyz));
+    return air(dir, dist * mix(1.0, mix(0.42, 1.0, smoothstep(15000.0, 90000.0, dist) * level), g.sea.z));
+}
+// Haze and the cloud sea's mist between the head and a point at a height.
+fn veil(rel: vec3f, height: f32) -> vec4f {
+    let dist = length(rel);
+    var a = clear_air(rel / dist, dist);
+    if (g.sea.z > 0.5) {
+        let hi = max(height, g.up.w) + 15.0; let lo = min(height, g.up.w) - 15.0;
+        let inside = max(min(hi, g.sea.x) - max(lo, g.sea.x - 700.0), 0.0) / (hi - lo);
+        let radial = normalize(rel - g.planet.xyz);
+        let m = exp(-inside * dist / 380.0 * smoothstep(0.42, 0.55, sea_cover(radial)));
+        a = vec4f(a.rgb + mist_color(radial) * (1.0 - m) * a.a, a.a * m);
+    }
+    return a;
+}
 fn azimuth(dir: vec3f) -> f32 {
     let h = dir - g.up.xyz * dot(dir, g.up.xyz);
     return acos(clamp(dot(h, g.sun_h.xyz) / max(length(h), 1e-5), -1.0, 1.0)) / PI;

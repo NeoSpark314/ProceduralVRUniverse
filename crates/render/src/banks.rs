@@ -40,7 +40,7 @@ pub struct Banks {
 impl Banks {
     pub fn new(b: &Body) -> Self {
         let mut sites = Vec::new();
-        if b.kind == Kind::Terrain {
+        if b.kind == Kind::Terrain && b.sea.is_none() {
             let mut r = Rng::new(b.seed ^ 0xC10D);
             // One possible bank per 26 x 26 km, each a loose row of cards.
             let n = (4.0 * std::f64::consts::PI * (b.radius() / 26_000.0).powi(2)) as u32;

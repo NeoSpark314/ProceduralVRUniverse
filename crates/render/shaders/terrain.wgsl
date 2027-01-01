@@ -53,7 +53,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V {
     o.tile = vec4f(p.tile_big.xy + st * p.tile_big.z, p.tile_small.xy + st * p.tile_small.z);
     let dist = length(rel);
     o.haze = vec4f(0.0, 0.0, 0.0, 1.0);
-    if (g.time.w < 0.5) { o.haze = air(rel / dist, dist); }
+    if (g.time.w < 0.5) { o.haze = veil(rel, max(h, 0.0)); }
     let alt = max(h, 0.0);
     o.light = sun_light(alt, dot(radial, g.sun.xyz)) * cloud_shadow(radial, alt);
     o.level = p.level;
@@ -76,6 +76,7 @@ fn fs(i: V) -> @location(0) vec4f {
     let sun = g.sun.xyz;
     let mu = dot(up, sun);
     let amb = skylight(mu);
+    let sunlight = i.light * landmark_shadow(i.rel);
 
     var c: vec3f;
     if (i.height > 0.0) {
@@ -86,7 +87,7 @@ fn fs(i: V) -> @location(0) vec4f {
         let diff = max(dot(N, sun), 0.0);
         // Warm light bounced from sunlit ground fills the shadows.
         let bounce = i.light * 0.10 * max(0.6 - 0.4 * dot(N, sun), 0.0) * max(dot(up, sun), 0.0);
-        c = albedo * (i.light * SUN_POWER * diff * 0.30 * mix(ao, 1.0, 0.5) + (amb * (0.55 + 0.45 * slope) + bounce * SUN_POWER * 0.3) * ao);
+        c = albedo * (sunlight * SUN_POWER * diff * 0.30 * mix(ao, 1.0, 0.5) + (amb * (0.55 + 0.45 * slope) + bounce * SUN_POWER * 0.3) * ao);
     } else {
         let t = g.time.x;
         let r1 = textureSampleGrad(t_tile, rep, i.tile.zw + vec2f(t * 0.011, t * 0.007), gx, gy).xy;
@@ -102,17 +103,17 @@ fn fs(i: V) -> @location(0) vec4f {
         let fres = 0.03 + 0.97 * pow(clamp(1.0 + dot(dir, W), 0.0, 1.0), 5.0);
         let lift = normalize(refl + up * max(0.02 - dot(refl, up), 0.0));
         let glint = pow(max(dot(refl, sun), 0.0), mix(60.0, 420.0, calm));
-        c = body * (i.light * SUN_POWER * 0.30 * max(dot(W, sun), 0.0) + amb);
+        c = body * (sunlight * SUN_POWER * 0.30 * max(dot(W, sun), 0.0) + amb);
         // Glowing water after sunset: bright along the shore, drifting veils further out.
         c += night_glow(mu) * (2.0 * exp(-depth / 4.0) + 0.55 * smoothstep(0.58, 0.76, noise.z + (r1.x - 0.5) * 0.3));
-        c = mix(c, sky(lift).rgb, fres) + i.light * glint * SUN_POWER * 0.9 * (0.2 + fres);
+        c = mix(c, sky(lift).rgb, fres) + sunlight * glint * SUN_POWER * 0.9 * (0.2 + fres);
         // Foam lines that roll in along the shore.
         let wave = sin(depth * 0.55 - t * 0.9 + noise.y * 9.0) * 0.5 + 0.5;
         let foam = smoothstep(9.0, 0.5, depth) * smoothstep(0.55, 0.85, wave * 0.6 + mix(small.z, 0.5, smoothstep(150.0, 1600.0, dist)) * 0.6) + smoothstep(1.6, 0.2, depth) * 0.8;
         c = mix(c, vec3f(0.85) * (i.light * SUN_POWER * 0.28 * max(dot(up, sun), 0.0) + amb), clamp(foam, 0.0, 1.0) * 0.8 * (1.0 - 0.85 * plain));
     }
     var haze = i.haze;
-    if (g.time.w > 0.5) { haze = air(dir, dist); }
+    if (g.time.w > 0.5) { haze = veil(i.rel, max(i.height, 0.0)); }
     c = c * haze.a + haze.rgb;
     if (g.opts.z > 0.5) {
         let k = i.level * 2.4;

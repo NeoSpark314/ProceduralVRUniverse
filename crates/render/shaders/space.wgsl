@@ -27,7 +27,9 @@ fn sky_vs(@builtin(vertex_index) i: u32) -> SkyV {
 fn sky_fs(i: SkyV) -> @location(0) vec4f {
     let dir = normalize(i.dir);
     let s = sky(dir);
-    var c = pow(textureSampleLevel(t_space, lin, dir, 0.0).rgb, vec3f(1.5)) * 1.1 * s.a / (1.0 + dot(s.rgb, vec3f(9.0)));
+    // Space is deep blue rather than black, and its clouds keep to the same few colours.
+    let far = pow(textureSampleLevel(t_space, lin, dir, 0.0).rgb, vec3f(1.5));
+    var c = (mix(far, dot(far, vec3f(0.4, 0.4, 0.2)) * vec3f(0.45, 0.85, 1.15), 0.8) * 0.8 + vec3f(0.010, 0.034, 0.062)) * s.a / (1.0 + dot(s.rgb, vec3f(9.0)));
     let m = dot(dir, g.sun.xyz);
     let disc = smoothstep(g.sun.w - 6e-6, g.sun.w + 6e-6, m);
     let a = acos(clamp(m, -1.0, 1.0));

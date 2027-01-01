@@ -50,15 +50,23 @@ When two goals conflict, the lower number wins.
 - **Depth** is reversed 32-bit float with no far plane, so a cockpit and a planet fit in one range.
 
 - **The look is data.** Shared values are in `world/src/style.rs`, planet palettes and air in `world/src/system.rs`. The target is
-  "Painted monuments": lone peaks of up to 9 km, layered rock, deep haze and a violet dusk with glowing water.
+  "Cloud pillars" for the home world: few colours, one family of shapes, one strong idea of light per planet.
+- **Giant rocks are models, not terrain** (`world/src/landmark.rs`). Sixteen generated models share one 64 x 64 sheet, so
+  overhangs and caves cost nothing special, and coarser versions only skip points. Skipped points slide onto their
+  neighbours first, so nothing pops. The same outlines serve as collision shape.
+- **The cloud sea is one solid surface** (`sea.wgsl`): a disc around the head, shaped and lit by a tile of cloud heaps.
+  There is no stack of transparent layers. Mist inside it is folded into the haze of every vertex.
+- **Shadows of the rocks are cached.** The sun does not move, so two shadow maps are redrawn only after the head has moved
+  far across them.
 - **Distance is painted.** Single trees end at 2.2 km, where the same woodland rule tints the ground instead. Cloud banks are
   pre-shaped cards (`render/src/banks.rs`) that fade out before they come close enough to look flat.
 
 ## Known limits
 
-- Rivers, caves and overhangs are not built yet. Canyons are noise, not water.
+- Rivers are not built yet. Canyons are noise, not water. Caves exist only inside giant rocks.
 - Clouds are a single curved layer. You pass through mist, not volume.
 - Planets do not turn or move along their orbits yet.
-- Mountains do not cast shadows.
+- Only giant rocks cast shadows, not mountains or trees.
+- Trees and terrain are still drawn below a closed cloud sea, where nobody sees them.
 - There is no cockpit, which matters for comfort in VR.
 - Shaders compile at start-up, so the first load takes a moment.

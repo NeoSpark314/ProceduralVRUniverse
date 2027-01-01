@@ -39,6 +39,12 @@ pub struct Pipelines {
     pub ring: wgpu::RenderPipeline,
     pub cloud: wgpu::RenderPipeline,
     pub card: wgpu::RenderPipeline,
+    pub rock: wgpu::RenderPipeline,
+    pub rock_shadow: wgpu::RenderPipeline,
+    pub plant: wgpu::RenderPipeline,
+    pub falls: wgpu::RenderPipeline,
+    pub sea: wgpu::RenderPipeline,
+    pub rock_layout: wgpu::BindGroupLayout,
     pub transmittance: wgpu::ComputePipeline,
     pub sky_view: wgpu::ComputePipeline,
     pub air: wgpu::ComputePipeline,
@@ -62,7 +68,11 @@ impl Pipelines {
             texture(D::CubeArray),
             uniform(false),
             texture(D::D2Array),
+            texture(D::D2Array),
+            B::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: D::D2Array, multisampled: false },
+            B::Sampler(wgpu::SamplerBindingType::Comparison),
         ]);
+        let rock_layout = gpu::layout(device, "landmarks", S::VERTEX, &[storage(true), storage(true), storage(true)]);
         let card_layout = gpu::layout(device, "cloud cards", S::VERTEX | S::FRAGMENT, &[storage(true)]);
         let view_layout = gpu::layout(device, "view", S::VERTEX, &[uniform(true)]);
         let terrain_layout = gpu::layout(device, "terrain", S::VERTEX | S::COMPUTE, &[storage(true), storage(true)]);
@@ -75,6 +85,9 @@ impl Pipelines {
         let grow_layout = gpu::layout(device, "grow trees", S::COMPUTE, &[storage(false), storage(false), uniform(false)]);
         let grow_pl = gpu::pipeline_layout(device, &[&frame_layout, &grow_layout, &terrain_layout]);
         let space_mod = gpu::shader(device, "space", wgsl!("common", "cube", "space"));
+        let rock_mod = gpu::shader(device, "landmarks", wgsl!("common", "landmark"));
+        let sea_mod = gpu::shader(device, "cloud sea", wgsl!("common", "sea"));
+        let rock_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout, &rock_layout]);
         let atmo_mod = gpu::shader(device, "atmosphere", wgsl!("common", "atmosphere"));
         let terrain_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout, &terrain_layout]);
         let space_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout]);
@@ -127,6 +140,28 @@ impl Pipelines {
             star: space("star_vs", "star_fs", false, false, true),
             ring: space("ring_vs", "ring_fs", false, false, true),
             cloud: space("cloud_vs", "cloud_fs", false, false, true),
+            rock: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "rock_vs", fs: "rock_fs", write: true, cull: true, blend: false }),
+            plant: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "part_vs", fs: "plant_fs", write: true, cull: false, blend: false }),
+            falls: make(Draw { module: &rock_mod, layout: &rock_pl, vs: "part_vs", fs: "falls_fs", write: false, cull: false, blend: true }),
+            sea: make(Draw { module: &sea_mod, layout: &space_pl, vs: "sea_vs", fs: "sea_fs", write: true, cull: false, blend: true }),
+            rock_shadow: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("landmark shadows"),
+                layout: Some(&rock_pl),
+                vertex: wgpu::VertexState { module: &rock_mod, entry_point: Some("rock_shadow_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            }),
+            rock_layout,
             card: make(Draw { module: &space_mod, layout: &card_pl, vs: "card_vs", fs: "card_fs", write: false, cull: false, blend: true }),
             transmittance: gpu::compute(device, &lut_pl, &atmo_mod, "transmittance"),
             sky_view: gpu::compute(device, &lut_pl, &atmo_mod, "sky_view"),

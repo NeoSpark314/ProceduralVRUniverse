@@ -36,6 +36,11 @@ fn transmittance(@builtin(global_invocation_id) id: vec3u) {
 }
 
 struct March { light: vec3f, through: vec3f }
+// Thick air turns cream instead of pale blue where the style asks for it.
+fn painted(m: March) -> vec3f {
+    let thick = 1.0 - dot(m.through, vec3f(1.0 / 3.0));
+    return m.light * mix(vec3f(1.0), vec3f(1.72, 1.24, 0.74), smoothstep(0.35, 0.95, thick) * g.sea.w);
+}
 fn step_air(m: March, alt: f32, mu: f32, dir2: vec3f, t0: f32, t1: f32) -> March {
     // dir2: view direction in (towards sun, up, side) axes. Planet centre below the head.
     let t = mix(t0, t1, 0.5);
@@ -84,7 +89,7 @@ fn sky_view(@builtin(global_invocation_id) id: vec3u) {
         if (g.up.w < g.mie.z) { a = a * a; c = c * c; }
         m = step_air(m, g.up.w, mu, dir2, mix(near, far, a), mix(near, far, c));
     }
-    textureStore(out_sky, id.xy, vec4f(m.light, dot(m.through, vec3f(1.0 / 3.0))));
+    textureStore(out_sky, id.xy, vec4f(painted(m), dot(m.through, vec3f(1.0 / 3.0))));
 }
 
 @compute @workgroup_size(8, 8)
@@ -113,6 +118,6 @@ fn air_volume(@builtin(global_invocation_id) id: vec3u) {
         let t = mix(s.near, s.far, w * w);
         m = step_air(m, g.up.w, mu, dir2, prev, t);
         prev = t;
-        textureStore(out_air, vec3u(id.xy, k), vec4f(m.light, dot(m.through, vec3f(1.0 / 3.0))));
+        textureStore(out_air, vec3u(id.xy, k), vec4f(painted(m), dot(m.through, vec3f(1.0 / 3.0))));
     }
 }

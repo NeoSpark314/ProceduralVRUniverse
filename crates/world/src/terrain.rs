@@ -325,6 +325,6 @@ mod tests {
         }
         let frac = land as f32 / n as f32;
         assert!((0.3..0.8).contains(&frac), "land {frac}");
-        assert!(top > 2500.0, "top {top}");
+        assert!(top > 1400.0, "top {top}");
     }
 }

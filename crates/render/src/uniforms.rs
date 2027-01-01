@@ -19,6 +19,10 @@ pub struct Globals {
     pub ambient: [f32; 4],
     pub sun_pos: [f32; 4],
     pub style: [[f32; 4]; 4],
+    pub sea: [f32; 4],
+    pub sun_x: [f32; 4],
+    pub sun_y: [f32; 4],
+    pub shade: [[f32; 4]; 2],
     pub pal: [[f32; 4]; 8],
 }
 

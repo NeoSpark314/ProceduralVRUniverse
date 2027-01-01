@@ -76,6 +76,8 @@ pub struct Body {
     pub shape: Shape,
     pub atmosphere: Atmosphere,
     pub palette: Palette,
+    /// Height of the top of the cloud sea, metres, on planets that have one.
+    pub sea: Option<f64>,
     /// Inner and outer ring radius in metres, and the plane normal.
     pub rings: Option<(f64, f64, DVec3)>,
 }
@@ -100,6 +102,7 @@ pub struct System {
     pub bodies: Vec<Body>,
     /// The body where flights start.
     pub home: usize,
+    pub rocks: crate::landmark::Rocks,
 }
 
 impl System {
@@ -117,7 +120,7 @@ impl System {
         let side = toward_sun.cross(DVec3::Y).normalize();
         let home_pos = giant_pos + (side * 0.82 + toward_sun * 0.30 + DVec3::Y * 0.50).normalize() * 8.5e6;
         let home = bodies.len();
-        bodies.push(rocky(&mut r, "Home", home_pos, 200_000.0, Look::Lush));
+        bodies.push(rocky(&mut r, "Home", home_pos, 200_000.0, Look::Pillars));
 
         // At a right angle to the sun, so the flight between the two leaves and lands at sunset.
         let moon_pos = home_pos + (DVec3::Y * 0.6 - side * 0.8) * 3.5e6;
@@ -133,7 +136,8 @@ impl System {
         }
         let p = orbit(&mut r, 3.4e10, 0.05);
         bodies.push(giant(&mut r, "Boreas", p, 1.1e6, None));
-        Self { seed, sun_radius: 1.1e8, bodies, home }
+        let rocks = crate::landmark::Rocks::new(seed, &bodies[home]);
+        Self { seed, sun_radius: 1.1e8, bodies, home, rocks }
     }
 
     /// The body whose surface is nearest, measured in its own radii.
@@ -150,6 +154,8 @@ fn orbit(r: &mut Rng, dist: f64, tilt: f64) -> DVec3 {
 
 #[derive(Clone, Copy)]
 enum Look {
+    /// Giant leaning rocks in a sea of cloud.
+    Pillars,
     Lush,
     Desert,
     Ice,
@@ -159,6 +165,23 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
     let scale = (radius / 200_000.0) as f32;
     let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
     let (palette, land_bias, mesa, clouds, rayleigh, mie) = match look {
+        Look::Pillars => (
+            Palette {
+                lush: c(0.150, 0.230, 0.080),
+                dry: c(0.330, 0.300, 0.130),
+                rock: c(0.700, 0.320, 0.245),
+                strata: c(0.440, 0.150, 0.135),
+                sand: c(0.640, 0.470, 0.330),
+                snow: c(0.900, 0.860, 0.780),
+                shallow: c(0.060, 0.260, 0.210),
+                deep: c(0.014, 0.105, 0.110),
+            },
+            0.05,
+            1.0,
+            0.12,
+            c(10.0e-6, 15.5e-6, 16.8e-6) * 1.75,
+            30.0e-6,
+        ),
         Look::Lush => (
             Palette {
                 lush: c(0.243, 0.426, 0.045),
@@ -219,7 +242,7 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
         shape: Shape {
             radius: radius as f32,
             land_bias,
-            mountain_height: 2600.0,
+            mountain_height: if matches!(look, Look::Pillars) { 1500.0 } else { 2600.0 },
             hill_height: 520.0,
             mesa_step: 420.0,
             mesa_amount: mesa,
@@ -228,7 +251,7 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             kind: 0,
             scale,
             peak_height: 9000.0,
-            peak_density: 1.0,
+            peak_density: if matches!(look, Look::Pillars) { 0.0 } else { 1.0 },
             butte_height: 620.0,
             _pad: [0.0; 3],
         },
@@ -241,6 +264,7 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             clouds,
         },
         palette,
+        sea: matches!(look, Look::Pillars).then_some(1_900.0),
         rings: None,
     }
 }
@@ -287,8 +311,25 @@ fn giant(r: &mut Rng, name: &str, position: DVec3, radius: f64, rings: Option<(f
             shallow: c(0.58, 0.44, 0.62),
             deep: c(0.84, 0.74, 0.66),
         },
+        sea: None,
         rings,
     }
+}
+
+/// How firmly the cloud sea covers a place, 0..1; above one half it is closed. The bake of the cloud
+/// maps in `bake.wgsl` repeats this.
+pub fn sea_cover(b: &Body, dir: DVec3) -> f32 {
+    if b.sea.is_none() {
+        return 0.0;
+    }
+    let (mut p, mut a, mut s) = (dir.as_vec3() * 2.6 + 11.7, 1.0, 0.0);
+    for _ in 0..3 {
+        let c = p.floor();
+        s += a * crate::noise::noised(c.as_ivec3(), p - c).x;
+        p = p * 2.1 + 3.3;
+        a *= 0.5;
+    }
+    (0.50 + s * 1.7).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]

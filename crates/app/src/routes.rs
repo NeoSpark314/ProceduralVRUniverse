@@ -2,7 +2,7 @@
 use crate::look;
 use glam::{DQuat, DVec3};
 use pvu_world::terrain::height_at;
-use pvu_world::system::{fibonacci, Kind, System};
+use pvu_world::system::{fibonacci, sea_cover, Kind, System};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Route {
@@ -18,15 +18,27 @@ pub enum Route {
     Hover,
     /// Hovering at a place where the sun has just set.
     Dusk,
+    /// Fast over the cloud sea, past giant rocks.
+    Pillars,
+    /// High above the cloud sea, looking down.
+    Above,
+    /// From orbit, with the rocks still standing out.
+    Orbit,
+    /// Inside a cave, looking out at a giant rock.
+    Cave,
 }
 
-pub const ALL: [(&str, Route, f64); 6] = [
+pub const ALL: [(&str, Route, f64); 10] = [
     ("lowland", Route::Lowland, 30.0),
     ("ascent", Route::Ascent, 30.0),
     ("descent", Route::Descent, 30.0),
     ("transfer", Route::Transfer, 40.0),
     ("hover", Route::Hover, 12.0),
     ("dusk", Route::Dusk, 12.0),
+    ("pillars", Route::Pillars, 30.0),
+    ("above", Route::Above, 12.0),
+    ("orbit", Route::Orbit, 12.0),
+    ("cave", Route::Cave, 12.0),
 ];
 
 pub fn by_name(name: &str) -> Option<(Route, f64)> {
@@ -38,54 +50,134 @@ fn ease(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-/// A viewpoint with the ringed giant above the horizon and a giant peak below it.
-/// The sun is low, or for `dusk` just at the horizon.
-fn viewpoint(sys: &System, dusk: bool) -> (DVec3, DVec3) {
-    type Found = Option<(u64, DVec3, DVec3)>;
+/// A place to look from: direction from the planet centre, level view direction, and metres above sea level.
+#[derive(Clone, Copy)]
+struct View {
+    up: DVec3,
+    flat: DVec3,
+    height: f64,
+    /// Height and distance of the giant rock in view.
+    rock: f64,
+}
+
+/// Looks for the best view of a cluster of giant rocks: sun low and from the side, overhang in profile,
+/// companions beside the leader. For `dusk` the sun is just at the horizon.
+fn viewpoint(sys: &System, dusk: bool) -> View {
+    type Found = Option<(u64, View)>;
     thread_local!(static CACHE: [std::cell::Cell<Found>; 2] = const { [std::cell::Cell::new(None), std::cell::Cell::new(None)] });
-    if let Some((s, a, b)) = CACHE.with(|c| c[dusk as usize].get()) {
+    if let Some((s, v)) = CACHE.with(|c| c[dusk as usize].get()) {
+        if s == sys.seed {
+            return v;
+        }
+    }
+    let home = &sys.bodies[sys.home];
+    let (r, sun) = (home.radius(), (-home.position).normalize());
+    let rocks = &sys.rocks.places;
+    let sea = home.sea.unwrap_or(0.0);
+    let (sun_want, sun_range) = if dusk { (0.03, -0.02..0.12) } else { (0.34, 0.2..0.55) };
+    let mut best = (f64::MIN, View { up: DVec3::Y, flat: DVec3::X, height: sea + 700.0, rock: 7_000.0 });
+    for (at, lead) in rocks.iter().enumerate().filter(|(_, l)| l.leader) {
+        let sun_el = lead.dir.dot(sun).asin();
+        if !sun_range.contains(&sun_el) {
+            continue;
+        }
+        let near: Vec<_> = rocks.iter().enumerate().filter(|(i, l)| *i != at && l.dir.dot(lead.dir) > 0.97).map(|(_, l)| l).collect();
+        let sun_flat = sun.reject_from(lead.dir).normalize();
+        for k in 0..24 {
+            let turn = k as f64 / 24.0 * std::f64::consts::TAU;
+            let (x, y) = (lead.lean, lead.dir.cross(lead.lean));
+            let out = x * turn.cos() + y * turn.sin();
+            let up = (lead.dir * r + out * lead.height * 1.15).normalize();
+            let flat = (lead.dir - up * lead.dir.dot(up)).normalize();
+            let side = flat.cross(up);
+            let light = flat.dot(sun_flat);
+            let mut score = lead.lean.dot(side).abs() * 12.0 - (light + 0.2).abs() * 7.0 - (sun_el - sun_want).abs() * 5.0;
+            for l in &near {
+                let to = (l.dir - up) * r;
+                let (d, across) = (to.dot(flat), to.dot(side));
+                let gap = d.hypot(across);
+                if gap < l.height * 0.7 {
+                    score -= 5.0;
+                }
+                if d > 0.0 && d < lead.height * 5.0 {
+                    let a = (across / d).abs();
+                    // Beside the leader is good, in front of it is not.
+                    score += if (0.25..0.75).contains(&a) { 1.6 } else { 0.0 } - if a < 0.25 && d < lead.height * 1.3 { 2.0 } else { 0.0 };
+                }
+            }
+            score += (sea_cover(home, up).min(0.7) + sea_cover(home, lead.dir).min(0.7)) as f64 * 6.0;
+            if score > best.0 {
+                let height = (sea + 750.0).max(home.ground(up) + 250.0);
+                best = (score, View { up, flat, height, rock: lead.height });
+            }
+        }
+    }
+    CACHE.with(|c| c[dusk as usize].set(Some((sys.seed, best.1))));
+    best.1
+}
+
+/// Start and direction of a straight flight that passes the leader closely without touching any rock.
+fn past_rocks(sys: &System, v: View) -> (DVec3, DVec3) {
+    thread_local!(static CACHE: std::cell::Cell<Option<(u64, DVec3, DVec3)>> = const { std::cell::Cell::new(None) });
+    if let Some((s, a, b)) = CACHE.get() {
+        if s == sys.seed {
+            return (a, b);
+        }
+    }
+    let r = sys.bodies[sys.home].radius();
+    let side = v.flat.cross(v.up);
+    let start = along(v.up, -v.flat, r, v.rock * 1.2).0;
+    let way = |offset: f64| {
+        let aim = (v.up * r + v.flat * v.rock * 1.45 + side * v.rock * offset).normalize();
+        (aim - start * aim.dot(start)).normalize()
+    };
+    let clear = |flat: DVec3| (0..=210).all(|i| !sys.rocks.solid(r, along(start, flat, r, i as f64 * 100.0).0 * (r + v.height + 500.0), 250.0));
+    let flat = [0.62, -0.62, 0.8, -0.8, 1.0, -1.0, 1.3, -1.3, 1.7, -1.7].map(way).into_iter().find(|f| clear(*f)).unwrap_or(way(2.2));
+    CACHE.set(Some((sys.seed, start, flat)));
+    (start, flat)
+}
+
+/// The cave with the best light outside: direction of the rock, and where its mouth points.
+fn cave(sys: &System) -> Option<&pvu_world::landmark::Landmark> {
+    let home = &sys.bodies[sys.home];
+    let sun = (-home.position).normalize();
+    let score = |l: &pvu_world::landmark::Landmark| {
+        let light = l.lean.dot(sun.reject_from(l.dir).normalize());
+        -(l.dir.dot(sun).asin() - 0.34).abs() * 6.0 - (light + 0.3).abs() * 1.5 + sea_cover(home, l.dir).min(0.7) as f64 * 3.0
+    };
+    sys.rocks.places.iter().filter(|l| l.model % 4 == 3).max_by(|a, b| score(a).total_cmp(&score(b)))
+}
+
+/// Open country for a flight under and between the clouds, clear of giant rocks.
+fn lowland(sys: &System) -> (DVec3, DVec3) {
+    thread_local!(static CACHE: std::cell::Cell<Option<(u64, DVec3, DVec3)>> = const { std::cell::Cell::new(None) });
+    if let Some((s, a, b)) = CACHE.get() {
         if s == sys.seed {
             return (a, b);
         }
     }
     let home = &sys.bodies[sys.home];
-    let giant = sys.bodies.iter().find(|b| b.kind == Kind::GasGiant && b.rings.is_some()).unwrap_or(&sys.bodies[0]);
     let sun = (-home.position).normalize();
-    let to_giant = (giant.position - home.position).normalize();
+    let rocks = &sys.rocks.places;
     let mut best = (f64::MIN, DVec3::Y, DVec3::X);
-    let n = 60_000;
-    let (sun_want, sun_range) = if dusk { (0.03, -0.01..0.12) } else { (0.36, 0.17..0.9) };
+    let n = 4_000;
     for i in 0..n {
         let up = fibonacci(i, n);
-        let (sun_el, giant_el) = (up.dot(sun).asin(), up.dot(to_giant).asin());
-        if !sun_range.contains(&sun_el) || !(0.05..0.7).contains(&giant_el) {
+        let sun_el = up.dot(sun).asin();
+        let c = height_at(&home.shape, home.seed, up);
+        if !(0.25..0.9).contains(&sun_el) || !(5.0..700.0).contains(&c.height) || c.temperature < 0.5 {
             continue;
         }
-        let climate = height_at(&home.shape, home.seed, up);
-        let here = climate.height as f64;
-        if !(5.0..if dusk { 2000.0 } else { 900.0 }).contains(&here) {
-            continue;
-        }
-        if climate.temperature < 0.5 || climate.moisture < if dusk { 0.3 } else { 0.4 } {
-            continue;
-        }
-        let flat = (to_giant - up * up.dot(to_giant)).normalize();
-        let at = |km: f64| home.ground((up + flat * (km / 200.0)).normalize());
-        let side = flat.cross(up);
-        let beside = |km: f64, turn: f64| home.ground((up + (flat * turn.cos() + side * turn.sin()) * (km / 200.0)).normalize());
-        // How steeply something rises above eye level, for a peak in the distance and for what hides it.
-        let eye = here + 190.0;
-        let rise = |km: f64, turn: f64| (beside(km, turn) - eye) / (km * 1000.0);
-        let turns = [-0.45, -0.3, -0.15, 0.0, 0.15, 0.3, 0.45];
-        let peak = [11.0, 13.0, 15.0, 17.0, 19.0].iter().flat_map(|k| turns.map(|a| rise(*k, a))).fold(0.0, f64::max);
-        let hidden = [1.0, 2.0, 4.0, 6.0].iter().flat_map(|k| [-0.35, 0.0, 0.3].map(|a| rise(*k, a))).fold(-0.02, f64::max);
-        let water = [1.2, 2.4, 3.6, 5.0].iter().filter(|k| at(**k) == 0.0).count().min(3) as f64;
-        let score = peak.min(0.42) * 20.0 - hidden.max(0.0) * 50.0 + water * 0.7 - (sun_el - sun_want).abs() * 3.0 - (giant_el - 0.28).abs() * 9.0;
+        let flat = up.cross(sun).normalize();
+        let way = [0.0, 4.0, 8.0, 12.0, 16.0, 20.0].map(|km| along(up, flat, home.radius(), km * 1000.0).0);
+        let cover = way.iter().map(|d| sea_cover(home, *d) as f64).sum::<f64>() / 6.0;
+        let clear = rocks.iter().flat_map(|l| way.map(|w| (w - l.dir).length() * home.radius())).fold(f64::MAX, f64::min);
+        let score = c.moisture as f64 - cover * 2.0 + (clear / 9_000.0).min(1.0) * 3.0 - (c.height as f64 / 700.0);
         if score > best.0 {
             best = (score, up, flat);
         }
     }
-    CACHE.with(|c| c[dusk as usize].set(Some((sys.seed, best.1, best.2))));
+    CACHE.set(Some((sys.seed, best.1, best.2)));
     (best.1, best.2)
 }
 
@@ -103,7 +195,8 @@ fn along(up: DVec3, flat: DVec3, radius: f64, dist: f64) -> (DVec3, DVec3) {
 impl Route {
     pub fn pose(self, sys: &System, t: f64) -> (DVec3, DQuat) {
         let home = &sys.bodies[sys.home];
-        let (up0, flat0) = viewpoint(sys, self == Route::Dusk);
+        let view = viewpoint(sys, self == Route::Dusk);
+        let (up0, flat0) = if self == Route::Lowland { lowland(sys) } else { (view.up, view.flat) };
         let r = home.radius();
         match self {
             Route::Hover | Route::Dusk => {
@@ -111,7 +204,28 @@ impl Route {
                 let (dir, fwd) = (up0, flat0);
                 let side = fwd.cross(dir);
                 let f = fwd * yaw.cos() + side * yaw.sin();
-                (home.position + dir * (r + home.ground(dir) + 190.0), look(f + dir * 0.12, dir))
+                (home.position + dir * (r + view.height), look(f + dir * 0.20, dir))
+            }
+            Route::Pillars => {
+                // Past the leader on its open side, in a slight curve.
+                let (start, flat) = past_rocks(sys, view);
+                let (dir, fwd) = along(start, flat, r, t * 700.0);
+                let lift = 350.0 * (t * 0.35).sin();
+                let q = look(fwd + dir * (0.10 + 0.17 * (t * 0.35).cos() * 0.5), dir) * DQuat::from_rotation_z((t * 0.4).sin() * 0.2);
+                (home.position + dir * (r + view.height + 500.0 + lift), q)
+            }
+            Route::Cave => {
+                let Some(l) = cave(sys) else { return Route::Hover.pose(sys, t) };
+                let side = l.lean.cross(l.dir);
+                let sway = (t * 0.4).sin();
+                let at = l.dir * (r + l.foot + l.height * (pvu_world::landmark::CAVE_FLOOR as f64 + 0.062)) + (l.lean * (-0.075 + 0.012 * t / 12.0) + side * 0.012 * sway) * l.height;
+                (home.position + at, look(l.lean + l.dir * 0.03 + side * 0.10 * sway, l.dir))
+            }
+            Route::Above | Route::Orbit => {
+                let (back, height, pitch) = if self == Route::Above { (2.2, 11_500.0, 0.42) } else { (7.0, 80_000.0, 0.95) };
+                let (dir, fwd) = along(up0, -flat0, r, view.rock * back - t * 60.0);
+                let fwd = -fwd;
+                (home.position + dir * (r + height), look(fwd - dir * pitch, dir))
             }
             Route::Lowland => {
                 let speed = 420.0;
@@ -138,7 +252,7 @@ impl Route {
                 let alt = 300.0 * (r * 2.6 / 300.0f64).powf(k);
                 let (dir, fwd) = along(up0, flat0, r, 30_000.0 * ease((t - 10.0) / 20.0));
                 let pitch = -1.25 * ease((t - 9.0) / 18.0) + 0.02;
-                (home.position + dir * (r + home.ground(up0) + alt), look(fwd * pitch.cos() + dir * pitch.sin(), dir))
+                (home.position + dir * (r + view.height - 300.0 + alt), look(fwd * pitch.cos() + dir * pitch.sin(), dir))
             }
             Route::Transfer => {
                 let to = sys.bodies.iter().enumerate().filter(|(i, b)| *i != sys.home && b.kind == Kind::Terrain);
@@ -176,6 +290,7 @@ mod tests {
                 let b = &sys.bodies[sys.nearest(p)];
                 let rel = p - b.position;
                 let h = rel.length() - b.radius() - b.ground(rel.normalize());
+                assert!(!sys.rocks.solid(b.radius(), rel, 10.0) || sys.nearest(p) != sys.home, "{name} hits a rock at {i}");
                 assert!(h > 20.0, "{name} at {:.1} s: {h:.0} m", i as f64 / 30.0);
                 if let Some(l) = last {
                     assert!(l.angle_between(q).min(std::f64::consts::TAU - l.angle_between(q)) < 0.15, "{name} jerks at {:.2} s", i as f64 / 30.0);
