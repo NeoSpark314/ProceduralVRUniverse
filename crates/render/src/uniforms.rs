@@ -133,7 +133,13 @@ impl GpuPatch {
             fade: d.fade,
             edge: d.morph_end.min(4e5) / 4.5,
             level: d.id.level as f32,
-            tile_big: tile(TILE_BIG),
+            tile_big: {
+                let mut t = tile(TILE_BIG);
+                // Random seed for what grows here; any bit pattern that is a normal float.
+                let h = (d.id.x.wrapping_mul(73856093) ^ d.id.y.wrapping_mul(19349663)).wrapping_add(d.id.face as u32 * 83492791);
+                t[3] = f32::from_bits(h & 0x3fff_ffff | 0x2000_0000);
+                t
+            },
             tile_small: tile(TILE_SMALL),
         }
     }

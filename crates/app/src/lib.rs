@@ -139,11 +139,11 @@ impl Engine {
         }
         let t1 = Instant::now();
 
-        let (draws, requests, stats) = match &self.streamer {
-            Some((_, s)) => (&s.draws[..], &s.requests[..], s.stats),
-            None => (&[][..], &[][..], Default::default()),
+        let (draws, scatter, requests, stats) = match &self.streamer {
+            Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.requests[..], s.stats),
+            None => (&[][..], &[][..], &[][..], Default::default()),
         };
-        let frame = Frame { head, time: self.time, system: &self.system, active, draws, requests, exposure: self.exposure };
+        let frame = Frame { head, time: self.time, system: &self.system, active, draws, scatter, requests, exposure: self.exposure };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
         let t2 = Instant::now();

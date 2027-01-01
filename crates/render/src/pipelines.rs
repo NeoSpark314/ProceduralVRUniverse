@@ -28,6 +28,7 @@ pub struct Pipelines {
     pub terrain_layout: wgpu::BindGroupLayout,
     pub lut_layout: wgpu::BindGroupLayout,
     pub terrain: wgpu::RenderPipeline,
+    pub tree: wgpu::RenderPipeline,
     pub body: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
     pub star: wgpu::RenderPipeline,
@@ -61,7 +62,7 @@ impl Pipelines {
         let half = wgpu::TextureFormat::Rgba16Float;
         let lut_layout = gpu::layout(device, "lut", S::COMPUTE, &[storage_texture(half, D::D2), storage_texture(half, D::D2), storage_texture(half, D::D3)]);
 
-        let terrain_mod = gpu::shader(device, "terrain", wgsl!("common", "cube", "surface", "terrain"));
+        let terrain_mod = gpu::shader(device, "terrain", wgsl!("common", "cube", "surface", "terrain", "trees"));
         let space_mod = gpu::shader(device, "space", wgsl!("common", "cube", "space"));
         let atmo_mod = gpu::shader(device, "atmosphere", wgsl!("common", "atmosphere"));
         let terrain_pl = gpu::pipeline_layout(device, &[&frame_layout, &view_layout, &terrain_layout]);
@@ -108,6 +109,7 @@ impl Pipelines {
         let space = |vs, fs, write, cull, blend| make(Draw { module: &space_mod, layout: &space_pl, vs, fs, write, cull, blend });
         Self {
             terrain: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "vs", fs: "fs", write: true, cull: true, blend: false }),
+            tree: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "tree_vs", fs: "tree_fs", write: true, cull: false, blend: false }),
             body: space("body_vs", "body_fs", true, true, false),
             sky: space("sky_vs", "sky_fs", false, false, false),
             star: space("star_vs", "star_fs", false, false, true),

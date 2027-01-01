@@ -119,7 +119,8 @@ impl System {
         let home = bodies.len();
         bodies.push(rocky(&mut r, "Home", home_pos, 200_000.0, Look::Lush));
 
-        let moon_pos = giant_pos + (side * 0.45 + toward_sun * 0.75 - DVec3::Y * 0.05).normalize() * 6.2e6;
+        // At a right angle to the sun, so the flight between the two leaves and lands at sunset.
+        let moon_pos = home_pos + (DVec3::Y * 0.6 - side * 0.8) * 3.5e6;
         bodies.push(rocky(&mut r, "Ember", moon_pos, 90_000.0, Look::Desert));
 
         for (name, dist, radius, look) in [
@@ -171,8 +172,8 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
             },
             0.05,
             1.0,
-            0.55,
-            c(6.0e-6, 14.0e-6, 33.0e-6) * 2.0,
+            0.40,
+            c(4.8e-6, 12.5e-6, 37.0e-6) * 2.0,
             9.0e-6,
         ),
         Look::Desert => (
@@ -218,8 +219,8 @@ fn rocky(r: &mut Rng, name: &str, position: DVec3, radius: f64, look: Look) -> B
         shape: Shape {
             radius: radius as f32,
             land_bias,
-            mountain_height: 7200.0,
-            hill_height: 900.0,
+            mountain_height: 7800.0,
+            hill_height: 520.0,
             mesa_step: 420.0,
             mesa_amount: mesa,
             canyon_depth: 700.0,

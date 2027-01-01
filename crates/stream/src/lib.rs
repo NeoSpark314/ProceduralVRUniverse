@@ -23,13 +23,18 @@ pub struct Config {
     pub max_in_flight: usize,
     /// Seconds for late patches to blend in.
     pub fade: f32,
+    /// Patches about this many metres wide carry trees and rocks.
+    pub scatter_edge: f64,
+    /// How far they are drawn.
+    pub scatter_range: f64,
+    pub max_scatter: usize,
     /// Seconds of flight to look ahead.
     pub look_ahead: f64,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 4.5, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6 }
+        Self { slots: 2048, range: 4.5, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 2600.0, max_scatter: 96 }
     }
 }
 
@@ -106,6 +111,9 @@ pub struct Streamer {
     paused: bool,
     wanted: Vec<(f64, u32, u32)>,
     pub draws: Vec<DrawPatch>,
+    /// Patches that carry trees, nearest first. Always from one level, so trees never move.
+    pub scatter: Vec<DrawPatch>,
+    scatter_level: u8,
     pub requests: Vec<Request>,
     pub stats: Stats,
 }
@@ -114,7 +122,6 @@ struct Ctx<'a> {
     /// Camera relative to the planet centre.
     cam: DVec3,
     cam_dir: DVec3,
-    cam_r: f64,
     ahead: DVec3,
     views: &'a [Planes],
     horizon: f64,
@@ -137,6 +144,8 @@ impl Streamer {
             paused: false,
             wanted: Vec::with_capacity(1024),
             draws: Vec::with_capacity(1024),
+            scatter: Vec::with_capacity(256),
+            scatter_level: (radius * std::f64::consts::FRAC_PI_2 / cfg.scatter_edge).log2().round() as u8,
             requests: Vec::with_capacity(cfg.budget + 6),
             stats: Stats::default(),
         };
@@ -192,6 +201,7 @@ impl Streamer {
         self.frame_no += 1;
         self.time = time;
         self.draws.clear();
+        self.scatter.clear();
         self.requests.clear();
         self.wanted.clear();
         self.stats = Stats::default();
@@ -200,7 +210,7 @@ impl Streamer {
         let horizon = (self.radius / cam_r.max(self.radius)).acos();
         // Never look further ahead than the height allows to matter.
         let step = (velocity * self.cfg.look_ahead).clamp_length_max((cam_r - self.radius).abs().max(50.0));
-        let ctx = Ctx { cam, cam_dir: cam / cam_r, cam_r, ahead: cam + step, views, horizon };
+        let ctx = Ctx { cam, cam_dir: cam / cam_r, ahead: cam + step, views, horizon };
 
         for face in 0..6 {
             if self.roots[face] == NONE {
@@ -218,6 +228,8 @@ impl Streamer {
         self.issue_requests();
         // Near patches first, so hidden pixels are rejected early.
         self.draws.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
+        self.scatter.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
+        self.scatter.truncate(self.cfg.max_scatter);
         self.stats.drawn = self.draws.len() as u32;
         self.stats.resident = self.cfg.slots - self.free.len() as u32;
         self.stats.in_flight = self.in_flight as u32;
@@ -268,8 +280,12 @@ impl Streamer {
         let n = &self.nodes[i as usize];
         let (dist, closest) = self.distance(n, ctx.cam);
         let vis = self.visible(n, ctx, closest);
-        let (level, id) = (n.id.level, n.id);
+        let level = n.id.level;
         let child_range = self.range(level + 1);
+        if level == self.scatter_level && vis && dist < self.cfg.scatter_range {
+            let d = self.draw(i, ctx, 1.0, dist, self.cfg.scatter_range);
+            self.scatter.push(d);
+        }
         let may_split = level < self.cfg.max_level;
         let split = may_split && dist < child_range;
         // Beyond the horizon nothing can come into view by turning the head.
@@ -307,19 +323,24 @@ impl Streamer {
             }
         }
         if vis {
-            let n = &self.nodes[i as usize];
-            self.draws.push(DrawPatch {
-                slot: i,
-                id,
-                frame: n.frame,
-                center: (n.frame.dir * self.radius - ctx.cam).as_vec3(),
-                morph_end: if level == 0 { f32::MAX } else { self.range(level) as f32 },
-                fade,
-                distance: dist as f32,
-                min_h: n.min_h,
-            });
+            let end = if level == 0 { f64::from(f32::MAX) } else { self.range(level) };
+            let d = self.draw(i, ctx, fade, dist, end);
+            self.draws.push(d);
         }
-        let _ = ctx.cam_r;
+    }
+
+    fn draw(&self, i: u32, ctx: &Ctx, fade: f32, dist: f64, end: f64) -> DrawPatch {
+        let n = &self.nodes[i as usize];
+        DrawPatch {
+            slot: i,
+            id: n.id,
+            frame: n.frame,
+            center: (n.frame.dir * self.radius - ctx.cam).as_vec3(),
+            morph_end: end as f32,
+            fade,
+            distance: dist as f32,
+            min_h: n.min_h,
+        }
     }
 
     fn issue_requests(&mut self) {

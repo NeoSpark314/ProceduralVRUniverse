@@ -67,8 +67,8 @@ fn viewpoint(sys: &System) -> (DVec3, DVec3) {
         let at = |km: f64| home.ground((up + flat * (km / 200.0)).normalize());
         let peaks = at(14.0).max(at(20.0)).max(at(27.0));
         let open = -at(4.0).max(at(8.0));
-        let water = if at(5.0) == 0.0 || at(9.0) == 0.0 { 900.0 } else { 0.0 };
-        let score = peaks.min(4200.0) + open * 0.8 + water - (sun_el - 0.38).abs() * 2500.0 - (giant_el - 0.24).abs() * 4000.0;
+        let water = [2.0, 4.0, 6.0].iter().filter(|k| at(**k) == 0.0).count() as f64 * 700.0;
+        let score = (peaks - here).min(4500.0) + open * 1.5 + water - (sun_el - 0.38).abs() * 2500.0 - (giant_el - 0.26).abs() * 4000.0 + (here - at(3.0)).clamp(0.0, 400.0) * 2.5;
         if score > best.0 {
             best = (score, up, flat);
         }
@@ -99,7 +99,7 @@ impl Route {
                 let (dir, fwd) = (up0, flat0);
                 let side = fwd.cross(dir);
                 let f = fwd * yaw.cos() + side * yaw.sin();
-                (home.position + dir * (r + home.ground(dir) + 420.0), look(f + dir * 0.02, dir))
+                (home.position + dir * (r + home.ground(dir) + 190.0), look(f + dir * 0.02, dir))
             }
             Route::Lowland => {
                 let speed = 420.0;

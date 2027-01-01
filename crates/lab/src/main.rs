@@ -16,7 +16,7 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
   bench   times CPU patch generation and patch selection
 
 routes:   lowland, ascent, descent, transfer, hover, all (replay only)
-variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off levels=on|off  (comma separated)";
+variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off  (comma separated)";
 
 struct Args(Vec<(String, String)>);
 impl Args {
@@ -204,7 +204,7 @@ fn parity_check() -> (f32, f32) {
     let v = t.create_view(&Default::default());
     let eye = pvu_render::EyeView::new(Default::default(), Default::default(), [-1.0, 1.0, -1.0, 1.0], 0.1);
     let head = b.position + DVec3::Y * (b.radius() + 1000.0);
-    let frame = pvu_render::Frame { head, time: 0.0, system: &sys, active: Some(sys.home), draws: &[], requests: &requests, exposure: 1.0 };
+    let frame = pvu_render::Frame { head, time: 0.0, system: &sys, active: Some(sys.home), draws: &[], scatter: &[], requests: &requests, exposure: 1.0 };
     r.render(&frame, (16, 16), &[pvu_render::Eye { target: &v, view: eye }]);
     let size = (PATCH_VERTS * size_of::<Vertex>()) as u64;
     let (mut dh, mut dn) = (0.0f32, 0.0f32);

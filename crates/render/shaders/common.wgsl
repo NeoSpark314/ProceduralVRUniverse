@@ -123,7 +123,8 @@ fn ring_band(x: f32, lod: f32) -> vec2f {
 }
 
 fn finish_color(c: vec3f) -> vec3f {
-    let x = max(c * g.time.y, vec3f(0.0));
+    let e = c * g.time.y;
+    let x = max(mix(vec3f(dot(e, vec3f(0.2126, 0.7152, 0.0722))), e, 1.22), vec3f(0.0));
     // Filmic curve that keeps saturated colours lively.
     let m = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
     if (g.time.z < 0.5) { return m; }

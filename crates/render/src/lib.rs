@@ -17,6 +17,9 @@ pub use uniforms::*;
 
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const MAX_DRAWS: usize = 1024;
+pub const MAX_SCATTER: usize = 96;
+const TREES_PER_PATCH: u32 = 256;
+const TREE_VERTS: u32 = 30;
 pub const MAX_BODIES: usize = 8;
 pub const MAX_EYES: usize = 2;
 pub const MAX_BATCH: usize = 32;
@@ -35,11 +38,12 @@ pub struct Variants {
     pub haze_per_pixel: bool,
     /// Hide hairline gaps between patches with skirts.
     pub skirts: bool,
+    pub trees: bool,
     pub debug_levels: bool,
 }
 impl Default for Variants {
     fn default() -> Self {
-        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, debug_levels: false }
+        Self { gpu_generation: true, haze_per_pixel: false, skirts: true, trees: true, debug_levels: false }
     }
 }
 impl Variants {
@@ -54,6 +58,8 @@ impl Variants {
                 "haze=vertex" => self.haze_per_pixel = false,
                 "skirts=on" => self.skirts = true,
                 "skirts=off" => self.skirts = false,
+                "trees=on" => self.trees = true,
+                "trees=off" => self.trees = false,
                 "levels=on" => self.debug_levels = true,
                 "levels=off" => self.debug_levels = false,
                 _ => bad.push(part.to_string()),
@@ -107,6 +113,8 @@ pub struct Frame<'a> {
     /// The body with terrain and atmosphere, if any is near.
     pub active: Option<usize>,
     pub draws: &'a [DrawPatch],
+    /// Patches that carry trees.
+    pub scatter: &'a [DrawPatch],
     pub requests: &'a [Request],
     pub exposure: f32,
 }
@@ -148,6 +156,8 @@ pub struct Renderer {
     views: wgpu::Buffer,
     bodies: wgpu::Buffer,
     draws: wgpu::Buffer,
+    scatter: wgpu::Buffer,
+    scatter_count: u32,
     pool: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_counts: (u32, u32),
@@ -157,6 +167,7 @@ pub struct Renderer {
     lut_out: [wgpu::BindGroup; 2],
     view_bg: wgpu::BindGroup,
     terrain_bg: wgpu::BindGroup,
+    tree_bg: wgpu::BindGroup,
     targets: Option<Targets>,
     readbacks: Vec<Readback>,
     completed: Vec<(u32, f32, f32)>,
@@ -202,6 +213,7 @@ impl Renderer {
         let views = uniform("views", VIEW_STRIDE * MAX_EYES as u64);
         let bodies = uniform("bodies", (size_of::<GpuBody>() * MAX_BODIES) as u64);
         let draws = gpu::buffer(device, "draws", (size_of::<GpuPatch>() * MAX_DRAWS) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let scatter = gpu::buffer(device, "scatter", (size_of::<GpuPatch>() * MAX_SCATTER) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let pool = gen.pool.clone();
         let (index_data, grid_count) = grid_indices();
         let indices = gpu::buffer(device, "indices", (index_data.len() * 2) as u64, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST);
@@ -238,6 +250,8 @@ impl Renderer {
         })]);
         let terrain_bg = gpu::group(device, "terrain", &p.terrain_layout, &[draws.as_entire_binding(), pool.as_entire_binding()]);
 
+        let tree_bg = gpu::group(device, "trees", &p.terrain_layout, &[scatter.as_entire_binding(), pool.as_entire_binding()]);
+
         gpu::bake(device, queue, &tex, system);
 
         let readbacks = (0..READBACKS)
@@ -268,6 +282,8 @@ impl Renderer {
             views,
             bodies,
             draws,
+            scatter,
+            scatter_count: 0,
             pool,
             indices,
             index_counts: (grid_count, index_data.len() as u32),
@@ -276,6 +292,7 @@ impl Renderer {
             lut_out,
             view_bg,
             terrain_bg,
+            tree_bg,
             targets: None,
             readbacks,
             completed: Vec::with_capacity(64),
@@ -365,6 +382,7 @@ impl Renderer {
         }
 
         self.write_uniforms(frame, body, eyes);
+        self.write_scatter(frame);
         let others = self.write_bodies(frame);
 
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -507,6 +525,14 @@ impl Renderer {
         }
     }
 
+    fn write_scatter(&mut self, frame: &Frame) {
+        self.scatter_count = if self.variants.trees { frame.scatter.len().min(MAX_SCATTER) as u32 } else { 0 };
+        if self.scatter_count > 0 {
+            let v: Vec<GpuPatch> = frame.scatter[..self.scatter_count as usize].iter().map(GpuPatch::new).collect();
+            self.queue.write_buffer(&self.scatter, 0, bytemuck::cast_slice(&v));
+        }
+    }
+
     /// Every body except the active one, farthest first. Ringed bodies come last. Returns (bodies, ringed).
     fn write_bodies(&mut self, frame: &Frame) -> (u32, u32) {
         let mut list: Vec<usize> = (0..frame.system.bodies.len()).filter(|i| Some(*i) != frame.active).take(MAX_BODIES).collect();
@@ -561,6 +587,15 @@ impl Renderer {
             s.triangles += n / 3 * self.scratch_draws.len() as u32;
             s.draw_calls += 1;
         }
+        if body.is_some() && self.scatter_count > 0 {
+            let n = self.scatter_count * TREES_PER_PATCH;
+            pass.set_pipeline(&self.p.tree);
+            pass.set_bind_group(2, &self.tree_bg, &[]);
+            pass.draw(0..TREE_VERTS, 0..n);
+            // Counts every candidate; those that do not grow collapse to a point.
+            s.triangles += n * TREE_VERTS / 3;
+            s.draw_calls += 1;
+        }
         pass.set_pipeline(&self.p.body);
         pass.draw(0..6 * 24 * 24 * 6, 0..bodies);
         s.triangles += 6 * 24 * 24 * 2 * bodies;
@@ -577,8 +612,8 @@ impl Renderer {
         }
         if body.is_some_and(|b| b.atmosphere.clouds > 0.0 && b.kind == Kind::Terrain) {
             pass.set_pipeline(&self.p.cloud);
-            pass.draw(0..6 * 64 * 64 * 6, 0..1);
-            s.triangles += 6 * 64 * 64 * 2;
+            pass.draw(0..6 * 48 * 48 * 6, 0..1);
+            s.triangles += 6 * 48 * 48 * 2;
             s.draw_calls += 1;
         }
         let _ = frame;

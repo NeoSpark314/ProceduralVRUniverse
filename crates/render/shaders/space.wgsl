@@ -121,7 +121,7 @@ fn body_fs(i: BodyV) -> @location(0) vec4f {
         let t = -dot(N * b.radius, b.axis) / select(dot(sun, b.axis), 1e-4, abs(dot(sun, b.axis)) < 1e-4);
         if (t > 0.0) {
             let x = (length(N * b.radius + sun * t) - b.ring_in) / (b.ring_out - b.ring_in);
-            if (x > 0.0 && x < 1.0) { lit *= 1.0 - 0.75 * ring_band(x, 1.0).y; }
+            if (x > 0.0 && x < 1.0) { lit *= 1.0 - 0.75 * ring_band(x, 3.0).y; }
         }
     }
     let rim = pow(1.0 - max(dot(N, -dir), 0.0), 3.0) * smoothstep(-0.2, 0.3, mu);
@@ -169,7 +169,7 @@ fn ring_fs(i: RingV) -> @location(0) vec4f {
 struct CloudV { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) rel: vec3f }
 @vertex
 fn cloud_vs(@builtin(vertex_index) vi: u32) -> CloudV {
-    let n = grid_dir(vi, 64u);
+    let n = grid_dir(vi, 48u);
     var o: CloudV;
     o.n = n;
     o.rel = g.planet.xyz + n * (g.planet.w + g.mie.w);
