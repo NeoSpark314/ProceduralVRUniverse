@@ -1,6 +1,7 @@
 //! The world: everything that follows from a seed. No graphics API here.
 pub mod cube;
 pub mod noise;
+pub mod style;
 pub mod system;
 pub mod terrain;
 

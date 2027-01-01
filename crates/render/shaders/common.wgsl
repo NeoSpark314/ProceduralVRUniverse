@@ -10,13 +10,15 @@ struct Globals {
     opts: vec4f,      // morph start, skirts (0/1), debug view, smallest body angle
     ambient: vec4f,
     sun_pos: vec4f,   // relative to the head
+    style_a: vec4f,   // sunlight tint, saturation
+    style_b: vec4f,   // rock bands, tree size
     pal: array<vec4f, 8>, // lush, dry, rock, strata, sand, snow, shallow, deep
 }
 struct Body {
     center: vec3f, radius: f32,
     axis: vec3f, ring_in: f32,
     rim: vec3f, ring_out: f32,
-    albedo_index: u32, kind: u32, pad0: f32, pad1: f32,
+    albedo_index: u32, kind: u32, grid: u32, pad1: f32,
 }
 struct View { view_proj: mat4x4f, eye: vec4f }
 
@@ -35,13 +37,12 @@ struct View { view_proj: mat4x4f, eye: vec4f }
 
 const PI = 3.14159265;
 const SUN_POWER = 20.0;
-const SUN_TINT = vec3f(1.06, 0.97, 0.82);
 
 fn sun_light(alt: f32, mu: f32) -> vec3f {
     // Transmittance towards the sun from a height, by cosine of the sun's zenith angle.
     let u = sqrt(clamp((mu + 0.35) / 1.35, 0.0, 1.0));
     let v = sqrt(clamp(alt / g.mie.z, 0.0, 1.0));
-    return textureSampleLevel(t_trans, lin, vec2f(u, v), 0.0).rgb * SUN_TINT;
+    return textureSampleLevel(t_trans, lin, vec2f(u, v), 0.0).rgb * g.style_a.rgb;
 }
 fn azimuth(dir: vec3f) -> f32 {
     let h = dir - g.up.xyz * dot(dir, g.up.xyz);
@@ -124,7 +125,7 @@ fn ring_band(x: f32, lod: f32) -> vec2f {
 
 fn finish_color(c: vec3f) -> vec3f {
     let e = c * g.time.y;
-    let x = max(mix(vec3f(dot(e, vec3f(0.2126, 0.7152, 0.0722))), e, 1.22), vec3f(0.0));
+    let x = max(mix(vec3f(dot(e, vec3f(0.2126, 0.7152, 0.0722))), e, g.style_a.w), vec3f(0.0));
     // Filmic curve that keeps saturated colours lively.
     let m = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
     if (g.time.z < 0.5) { return m; }

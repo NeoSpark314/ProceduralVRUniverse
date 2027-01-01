@@ -7,6 +7,7 @@ use glam::{DQuat, DVec3, Quat, Vec3};
 use pilot::{Input, Pilot};
 use pvu_render::{Eye, EyeView, Frame, Renderer, Variants};
 use pvu_stream::{Config, Streamer};
+use pvu_world::style::Style;
 use pvu_world::system::{Kind, System};
 use routes::Route;
 use telemetry::{Sample, Telemetry};
@@ -60,7 +61,7 @@ pub struct Engine {
     pub renderer: Renderer,
     pub telemetry: Telemetry,
     pub route: Option<(Route, f64)>,
-    pub exposure: f32,
+    pub style: Style,
     streamer: Option<(usize, Streamer)>,
     settings: Settings,
     time: f64,
@@ -73,7 +74,7 @@ impl Engine {
         let mut renderer = Renderer::new(device, queue, format, settings.samples, settings.stream.slots, &system);
         renderer.variants = settings.variants;
         let (position, rotation) = routes::start(&system);
-        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, exposure: 0.24, streamer: None, settings, time: 0.0, last_head: None }
+        Self { pilot: Pilot::new(position, rotation), system, renderer, telemetry: Telemetry::default(), route: None, style: Style::default(), streamer: None, settings, time: 0.0, last_head: None }
     }
 
     pub fn play(&mut self, route: Option<Route>) {
@@ -143,7 +144,7 @@ impl Engine {
             Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.requests[..], s.stats),
             None => (&[][..], &[][..], &[][..], Default::default()),
         };
-        let frame = Frame { head, time: self.time, system: &self.system, active, draws, scatter, requests, exposure: self.exposure };
+        let frame = Frame { head, time: self.time, system: &self.system, active, draws, scatter, requests, style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
         let t2 = Instant::now();

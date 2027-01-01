@@ -10,6 +10,7 @@ use pipelines::{Gen, Pipelines};
 use pvu_stream::{DrawPatch, Request, MORPH_START};
 use pvu_world::cube::GRID;
 use pvu_world::noise::OctaveBase;
+use pvu_world::style::Style;
 use pvu_world::system::{Body, Kind, System};
 use pvu_world::terrain::{self, Vertex, OCTAVES, PATCH_VERTS, SIDE};
 use std::sync::{Arc, Mutex};
@@ -116,7 +117,7 @@ pub struct Frame<'a> {
     /// Patches that carry trees.
     pub scatter: &'a [DrawPatch],
     pub requests: &'a [Request],
-    pub exposure: f32,
+    pub style: &'a Style,
 }
 
 struct Readback {
@@ -158,6 +159,8 @@ pub struct Renderer {
     draws: wgpu::Buffer,
     scatter: wgpu::Buffer,
     scatter_count: u32,
+    /// Sphere detail of each other body this frame.
+    body_grids: [u32; MAX_BODIES],
     pool: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_counts: (u32, u32),
@@ -284,6 +287,7 @@ impl Renderer {
             draws,
             scatter,
             scatter_count: 0,
+            body_grids: [0; MAX_BODIES],
             pool,
             indices,
             index_counts: (grid_count, index_data.len() as u32),
@@ -475,8 +479,10 @@ impl Renderer {
 
     fn write_uniforms(&mut self, frame: &Frame, body: Option<&Body>, eyes: &[Eye]) {
         let mut g = Globals::zeroed();
-        g.time = [(frame.time % 1e5) as f32, frame.exposure, (self.format.remove_srgb_suffix() == self.format) as u32 as f32, self.variants.haze_per_pixel as u32 as f32];
+        g.time = [(frame.time % 1e5) as f32, frame.style.exposure, (self.format.remove_srgb_suffix() == self.format) as u32 as f32, self.variants.haze_per_pixel as u32 as f32];
         g.opts = [MORPH_START, 0.0, self.variants.debug_levels as u32 as f32, 0.0009];
+        let s = frame.style;
+        g.style = [s.sun_tint.extend(s.saturation).to_array(), [s.strata, s.tree_size, 0.0, 0.0]];
         g.sun_pos = (-frame.head).as_vec3().extend(0.0).to_array();
         let sun = (-frame.head).normalize();
         let sun_cos = (1.0 - (frame.system.sun_radius / frame.head.length()).powi(2)).sqrt() as f32;
@@ -505,10 +511,10 @@ impl Renderer {
                 0.0,
                 1.0,
             ];
-            g.rayleigh = a.rayleigh.extend(a.rayleigh_height).to_array();
-            g.mie = [a.mie, a.mie_height, a.thickness, self.cloud_altitude];
+            g.rayleigh = (a.rayleigh * s.haze).extend(a.rayleigh_height).to_array();
+            g.mie = [a.mie * s.haze, a.mie_height, a.thickness, self.cloud_altitude];
             let tint = a.rayleigh / a.rayleigh.max_element();
-            g.ambient = (Vec3::splat(0.35).lerp(tint, 0.65) * 1.15).extend(0.0).to_array();
+            g.ambient = (Vec3::splat(0.35).lerp(tint, 0.65) * s.ambient).extend(0.0).to_array();
             let p = &b.palette;
             g.pal = [p.lush, p.dry, p.rock, p.strata, p.sand, p.snow, p.shallow, p.deep].map(|c| c.extend(0.0).to_array());
         }
@@ -542,8 +548,11 @@ impl Renderer {
         };
         list.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
         let mut out = [GpuBody::zeroed(); MAX_BODIES];
-        for (o, &i) in out.iter_mut().zip(&list) {
+        for ((o, grid), &i) in out.iter_mut().zip(&mut self.body_grids).zip(&list) {
             *o = GpuBody::new(&frame.system.bodies[i], i as u32, frame.head);
+            // A dot needs no more than a few facets.
+            *grid = ((o.radius / glam::Vec3::from(o.center).length()).sqrt() * 50.0).clamp(3.0, 32.0) as u32;
+            o.grid = *grid;
         }
         self.queue.write_buffer(&self.bodies, 0, bytemuck::cast_slice(&out));
         let ringed = list.iter().filter(|i| frame.system.bodies[**i].rings.is_some()).count();
@@ -597,14 +606,18 @@ impl Renderer {
             s.draw_calls += 1;
         }
         pass.set_pipeline(&self.p.body);
-        pass.draw(0..6 * 24 * 24 * 6, 0..bodies);
-        s.triangles += 6 * 24 * 24 * 2 * bodies;
+        for b in 0..bodies {
+            let n = self.body_grids[b as usize];
+            pass.draw(0..6 * n * n * 6, b..b + 1);
+            s.triangles += 6 * n * n * 2;
+            s.draw_calls += 1;
+        }
         pass.set_pipeline(&self.p.sky);
         pass.draw(0..36, 0..1);
         pass.set_pipeline(&self.p.star);
         pass.draw(0..6, 0..STARS);
         s.triangles += STARS * 2;
-        s.draw_calls += 3;
+        s.draw_calls += 2;
         if ringed > 0 {
             pass.set_pipeline(&self.p.ring);
             pass.draw(0..128 * 6, bodies - ringed..bodies);

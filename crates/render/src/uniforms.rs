@@ -18,6 +18,7 @@ pub struct Globals {
     pub opts: [f32; 4],
     pub ambient: [f32; 4],
     pub sun_pos: [f32; 4],
+    pub style: [[f32; 4]; 2],
     pub pal: [[f32; 4]; 8],
 }
 
@@ -39,7 +40,9 @@ pub struct GpuBody {
     pub ring_out: f32,
     pub albedo: u32,
     pub kind: u32,
-    pub _pad: [f32; 2],
+    /// Quads along one face of the sphere mesh.
+    pub grid: u32,
+    pub _pad: f32,
 }
 
 impl GpuBody {
@@ -55,7 +58,8 @@ impl GpuBody {
             ring_out: ring_out as f32,
             albedo: index,
             kind: (b.kind == Kind::GasGiant) as u32,
-            _pad: [0.0; 2],
+            grid: 3,
+            _pad: 0.0,
         }
     }
 }

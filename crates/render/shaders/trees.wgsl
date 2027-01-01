@@ -36,7 +36,7 @@ fn tree_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
     // Trees rise out of the ground near the edge of their range instead of popping in.
     let grow = smoothstep(p.morph_end, p.morph_end * 0.72, dist);
-    let tall = mix(13.0, 34.0, r2.y * r2.y) * grow;
+    let tall = mix(13.0, 34.0, r2.y * r2.y) * grow * g.style_b.y;
     let tier = vi / 15u;
     let side = (vi % 15u) / 3u;
     let corner = vi % 3u;

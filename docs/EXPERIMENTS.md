@@ -1,0 +1,41 @@
+# Experiments
+
+1. State the guess, with a number.
+2. Add a variant next to the current code: a field in `Variants` (`crates/render/src/lib.rs`) and its `key=value` name.
+3. Check that it is right: `cargo test`, then compare `shot` pictures of both variants.
+4. Measure old and new alternately, five times each. On a headset, open `?lab&variants=...` and enter VR.
+5. Keep it if the gain exceeds the run-to-run noise and no other flight gets worse.
+6. Add a line below, also when it failed.
+
+Replays are repeatable: the lab waits for generated patches, and the image hash it prints must match between runs of the
+same code on the same device.
+
+## Baseline, 2027-01-01
+
+Budgets are for a Quest 3: 8.5 ms of GPU time, 3 ms of main-thread CPU, 1.2 million triangles, 200 draw calls, both eyes together.
+
+| Measure | Now | Notes |
+| --- | --- | --- |
+| Triangles, lowland flight, two eyes | 1.40 million median, 1.49 million worst | over budget; includes about 0.33 million for tree candidates, many of which do not grow |
+| Draw calls, two eyes | 24 | |
+| Patch selection, CPU | 0.23 ms average, 0.30 ms worst | native, desktop CPU, 432 patches drawn |
+| Patch generation, CPU reference | 1.8 ms per patch | the GPU version is the default |
+| GPU against CPU terrain | see `pvu-lab parity` | the test allows 0.25 m and 3 degrees |
+| Frame time on real hardware | not measured | only a software renderer was available |
+
+## Log
+
+| Date | Idea | Result | Kept |
+| --- | --- | --- | --- |
+| 2027-01-01 | Cull with boxes instead of spheres, and keep the bounds in the node | Selection 0.39 to 0.23 ms; patches drawn in the benchmark 569 to 432 | yes |
+| 2027-01-01 | Haze per vertex instead of per pixel | Picture differs by 0.01 of 255 on average; speed to be measured on a headset | yes |
+| 2027-01-01 | Skirts off | 32 of 129,600 pixels change clearly: hairline gaps do exist | skirts stay on |
+
+## Worth trying next
+
+- Draw trees from a list of those that grow, built in a compute pass, so none are wasted.
+- Patches of 16 or 64 quads per side.
+- A smaller `range` in `stream::Config`: fewer triangles, until neighbouring levels start to show.
+- 16-bit maths in fragment shaders (`shader-f16`).
+- Refresh the atmosphere tables every second frame, or half of them per frame.
+- Generate patches in a fragment shader instead of a compute shader.

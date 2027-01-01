@@ -98,7 +98,7 @@ fn fs(i: V) -> @location(0) vec4f {
     var c: vec3f;
     if (i.height > 0.0) {
         let slope = dot(N, up);
-        let albedo = ground_color(g.pal, i.height, slope, i.material.x, i.material.y, i.material.z, noise);
+        let albedo = ground_color(g.pal, g.style_b.x, i.height, slope, i.material.x, i.material.y, i.material.z, noise);
         let ao = 0.35 + 0.65 * i.material.w;
         let diff = max(dot(N, sun), 0.0);
         // Warm light bounced from sunlit ground fills the shadows.

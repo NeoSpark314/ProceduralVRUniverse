@@ -65,7 +65,7 @@ fn planet(@builtin(global_invocation_id) id: vec3u) {
         let R = s.radius;
         let t = terrain(s, first, d * R, d.y, 5u);
         if (t.height > 0.0) {
-            c = ground_color(b.pal, t.height, 0.93 - 0.20 * smoothstep(1200.0, 3600.0, t.height), t.temperature, t.moisture, t.mesa, vec4f(0.5));
+            c = ground_color(b.pal, 0.9, t.height, 0.93 - 0.20 * smoothstep(1200.0, 3600.0, t.height), t.temperature, t.moisture, t.mesa, vec4f(0.5));
         } else { c = water_color(b.pal, -t.height); }
         // Same clouds statistics as the real layer, close enough from afar.
         let cl = smoothstep(0.62, 0.80, clamp(0.5 + fbm(swirl(d, 2.3, 0.35) * 3.1 + b.seed, 7u) * 1.25, 0.0, 1.0));

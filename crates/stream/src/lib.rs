@@ -34,7 +34,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 4.5, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 2600.0, max_scatter: 96 }
+        Self { slots: 2048, range: 4.5, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 2600.0, max_scatter: 64 }
     }
 }
 
@@ -48,6 +48,43 @@ enum State {
     Ready,
 }
 
+/// Box and sphere around a patch, relative to the planet centre.
+#[derive(Clone, Copy, Default)]
+struct Bounds {
+    center: DVec3,
+    /// Box axes scaled by their half lengths.
+    axes: [Vec3; 3],
+    radius: f64,
+}
+
+impl Bounds {
+    fn new(f: &PatchFrame, radius: f64, min_h: f32, max_h: f32) -> Self {
+        let (lo, hi) = (radius + min_h as f64, radius + max_h as f64);
+        let x = (f.dir_at(1.0, 0.5) - f.dir_at(0.0, 0.5)).normalize();
+        let z = f.dir;
+        let y = z.cross(x).normalize();
+        let x = y.cross(z);
+        // Corners and edge middles at both heights, plus the centre, which bulges outwards.
+        let (mut a, mut b) = (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN));
+        let mut add = |p: DVec3| {
+            let q = DVec3::new(p.dot(x), p.dot(y), p.dot(z));
+            a = a.min(q);
+            b = b.max(q);
+        };
+        for i in 0..9 {
+            let d = f.dir_at((i % 3) as f64 * 0.5, (i / 3) as f64 * 0.5);
+            add(d * lo);
+            add(d * hi);
+        }
+        let (m, h) = ((a + b) * 0.5, (b - a) * 0.5 * 1.01);
+        Self {
+            center: x * m.x + y * m.y + z * m.z,
+            axes: [(x * h.x).as_vec3(), (y * h.y).as_vec3(), (z * h.z).as_vec3()],
+            radius: h.length(),
+        }
+    }
+}
+
 struct Node {
     id: PatchId,
     frame: PatchFrame,
@@ -56,6 +93,7 @@ struct Node {
     children: [u32; 4],
     min_h: f32,
     max_h: f32,
+    bounds: Bounds,
     last_used: u64,
     /// When the children were last shown, and since when without a break.
     split_frame: u64,
@@ -158,6 +196,7 @@ impl Streamer {
                 children: [NONE; 4],
                 min_h: 0.0,
                 max_h: 0.0,
+                bounds: Bounds::default(),
                 last_used: 0,
                 split_frame: 0,
                 split_time: 0.0,
@@ -193,6 +232,7 @@ impl Streamer {
         n.state = State::Ready;
         n.min_h = min_h;
         n.max_h = max_h;
+        n.bounds = Bounds::new(&n.frame, self.radius, min_h, max_h);
         self.in_flight -= 1;
     }
 
@@ -242,23 +282,9 @@ impl Streamer {
         match n.frame.closest_dir(cam / r) {
             Some(d) => ((cam - d * r.clamp(lo, hi)).length() * 0.98, d),
             None => {
-                let (c, rad) = self.sphere(n);
-                (((cam - c).length() - rad).max(0.0), n.frame.dir)
+                (((cam - n.bounds.center).length() - n.bounds.radius).max(0.0), n.frame.dir)
             }
         }
-    }
-
-    /// Bounding sphere relative to the planet centre.
-    fn sphere(&self, n: &Node) -> (DVec3, f64) {
-        let mid = self.radius + (n.min_h + n.max_h) as f64 * 0.5;
-        let half = (n.max_h - n.min_h) as f64 * 0.5;
-        // The corner furthest from the patch centre, seen from there.
-        let chord = (n.frame.dir_at(0.0, 0.0) - n.frame.dir)
-            .length()
-            .max((n.frame.dir_at(1.0, 1.0) - n.frame.dir).length())
-            .max((n.frame.dir_at(1.0, 0.0) - n.frame.dir).length())
-            .max((n.frame.dir_at(0.0, 1.0) - n.frame.dir).length());
-        (n.frame.dir * mid, chord * (mid + half) + half)
     }
 
     fn visible(&self, n: &Node, ctx: &Ctx, closest: DVec3) -> bool {
@@ -271,9 +297,9 @@ impl Streamer {
         if ctx.views.is_empty() {
             return true;
         }
-        let (c, r) = self.sphere(n);
-        let c = (c - ctx.cam).as_vec3().extend(1.0);
-        ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -(r as f32)))
+        let c = (n.bounds.center - ctx.cam).as_vec3().extend(1.0);
+        let reach = |p: &Vec4| n.bounds.axes.iter().map(|a| p.truncate().dot(*a).abs()).sum::<f32>();
+        ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -reach(p)))
     }
 
     fn visit(&mut self, i: u32, ctx: &Ctx, fade: f32) {
@@ -375,6 +401,7 @@ impl Streamer {
             children: [NONE; 4],
             min_h: 0.0,
             max_h: 0.0,
+            bounds: Bounds::default(),
             last_used: self.frame_no,
             split_frame: 0,
             split_time: 0.0,
@@ -460,6 +487,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn culling_keeps_everything_in_view() {
+        let mut s = Streamer::new(Config::default(), R, 0.3);
+        let up = DVec3::new(0.1, 0.4, 0.9).normalize();
+        let cam = up * (R + 900.0);
+        settle(&mut s, cam);
+        let side = up.any_orthonormal_vector();
+        // A narrow pyramid looking 30 degrees below the horizon.
+        let f = (side * 0.866 - up * 0.5).as_vec3();
+        let x = f.cross(up.as_vec3()).normalize();
+        let y = x.cross(f);
+        let planes: Planes = [f * 0.5 + x, f * 0.5 - x, f * 0.5 + y, f * 0.5 - y].map(|p| p.normalize().extend(0.0));
+        let all: Vec<_> = s.draws.iter().map(|d| (d.id, d.frame)).collect();
+        s.update(cam, DVec3::ZERO, 1e6, &[planes]);
+        let kept: std::collections::HashSet<_> = s.draws.iter().map(|d| d.id).collect();
+        for (id, frame) in &all {
+            for i in 0..25 {
+                let p = (frame.dir_at((i % 5) as f64 / 4.0, (i / 5) as f64 / 4.0) * (R + 1000.0) - cam).as_vec3().extend(1.0);
+                if planes.iter().all(|q| q.dot(p) > 0.0) {
+                    assert!(kept.contains(id), "{id:?} is in view but was culled");
+                }
+            }
+        }
+        assert!(kept.len() * 2 < all.len(), "{} of {} kept", kept.len(), all.len());
     }
 
     #[test]

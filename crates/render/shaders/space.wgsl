@@ -95,7 +95,7 @@ struct BodyV { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1
 @vertex
 fn body_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> BodyV {
     let b = bodies[ii];
-    let n = grid_dir(vi, 24u);
+    let n = grid_dir(vi, b.grid);
     let d = length(b.center);
     // Far planets never shrink below a visible point.
     let r = max(b.radius, d * g.opts.w);
