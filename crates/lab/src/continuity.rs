@@ -3,7 +3,7 @@
 use crate::visible::{compare, light, luma, Map, Spot};
 use crate::{gpu, read_pixels, save_png, target, Args, Gpu, FORMAT};
 use glam::{DQuat, DVec3, Quat, Vec3};
-use pvu_app::{pilot::Input, routes, routes::Route, Engine, EyePose};
+use pvu_app::{routes, routes::Route, Engine, EyePose};
 
 /// Steps per second of the fine replay: a headset's frame rate.
 const FINE: f64 = 90.0;
@@ -20,11 +20,13 @@ struct View {
     pose: EyePose,
     tex: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Drawn pixels per pixel that is compared, along one side.
+    fine: u32,
 }
 impl View {
     fn new(g: &Gpu, size: (u32, u32), pose: EyePose) -> Self {
         let tex = target(g, size);
-        Self { size, pose, view: tex.create_view(&Default::default()), tex }
+        Self { size, pose, fine: 1, view: tex.create_view(&Default::default()), tex }
     }
     /// Covers what both eyes see together.
     fn wide(g: &Gpu, width: u32) -> Self {
@@ -32,16 +34,32 @@ impl View {
         let height = (width as f32 * (tan[3] - tan[2]) / (tan[1] - tan[0])).round() as u32;
         Self::new(g, (width, height), EyePose { position: Vec3::ZERO, rotation: Quat::IDENTITY, tan })
     }
+    /// The surroundings of a square, supersampled, and where the square is in there. The pixels that are
+    /// compared stay those of the whole view.
+    fn close_up(&self, g: &Gpu, s: Spot) -> (Self, Spot) {
+        let area = (s.size * 2).max(64) as u32;
+        let t = self.pose.tan;
+        let px = [(t[1] - t[0]) / self.size.0 as f32, (t[3] - t[2]) / self.size.1 as f32];
+        let align = |at: usize| (at as i32 + s.size as i32 / 2 - area as i32 / 2).div_euclid(s.size as i32) * s.size as i32;
+        let (x, y) = (align(s.x), align(s.y));
+        let tan = [t[0] + x as f32 * px[0], t[0] + (x + area as i32) as f32 * px[0], t[3] - (y + area as i32) as f32 * px[1], t[3] - y as f32 * px[1]];
+        let fine = (512 / area).max(2);
+        let v = Self { fine, ..Self::new(g, (area * fine, area * fine), EyePose { tan, ..self.pose }) };
+        (v, Spot { x: (s.x as i32 - x) as usize, y: (s.y as i32 - y) as usize, size: s.size })
+    }
     fn dims(&self) -> (usize, usize) {
-        (self.size.0 as usize, self.size.1 as usize)
+        ((self.size.0 / self.fine) as usize, (self.size.1 / self.fine) as usize)
+    }
+    fn light(&self, rgba: &[u8]) -> Light {
+        if self.fine == 1 { light(rgba) } else { shrink(&light(rgba), self.dims().0, self.fine as usize) }
     }
     /// Average size of a pixel in degrees.
     fn degrees(&self) -> f32 {
-        (self.pose.tan[1].atan() - self.pose.tan[0].atan()).to_degrees() / self.size.0 as f32
+        (self.pose.tan[1].atan() - self.pose.tan[0].atan()).to_degrees() / self.dims().0 as f32
     }
     fn frame(&self, e: &mut Engine, (p, r): (DVec3, DQuat), dt: f64) {
         e.pilot.place(p, r);
-        e.frame(dt, &Input::default(), self.size, &[(&self.view, self.pose)]);
+        e.draw(dt, self.size, &[(&self.view, self.pose)]);
     }
 }
 
@@ -58,6 +76,7 @@ struct Flight<'a> {
 /// Stays at one place until everything there is loaded and blended in.
 fn settle(e: &mut Engine, tiny: &View, pose: (DVec3, DQuat)) {
     let mut calm = 0;
+    e.next_pose = None;
     for _ in 0..80 {
         tiny.frame(e, pose, 0.1);
         let s = e.telemetry.last().unwrap();
@@ -77,34 +96,46 @@ struct Step {
 }
 
 impl Flight<'_> {
+    /// Loads the surroundings at `t` with the picture kept tiny, and lets all blending finish.
+    fn load(&self, e: &mut Engine, t: f64) {
+        self.plant(e, t);
+        settle(e, &self.tiny, self.route.pose(&e.system, t));
+    }
+
+    fn plant(&self, e: &mut Engine, t: f64) {
+        if let Some((_, v)) = self.plant.as_ref().filter(|p| t >= p.0) {
+            assert!(e.renderer.variants.apply(v).is_empty(), "unknown variant to plant: {v}");
+        }
+    }
+
+    /// Arrives at `t` in flight, so that what is still loading or blending there is as it would be.
+    fn approach(&self, e: &mut Engine, t: f64) {
+        let n = 18;
+        self.load(e, (t - n as f64 / FINE).max(0.0));
+        for i in (0..n).rev() {
+            self.tiny.frame(e, self.route.pose(&e.system, (t - i as f64 / FINE).max(0.0)), 1.0 / FINE);
+        }
+    }
+
     /// Calls `each` for `n` steps of length `dt` from `start`, with the change of detail in each step.
-    fn fly(&self, e: &mut Engine, start: f64, dt: f64, n: usize, mut each: impl FnMut(usize, Step)) {
-        let at = |e: &Engine, t: f64| self.route.pose(&e.system, t.max(0.0));
-        let plant = |e: &mut Engine, t: f64| {
-            if let Some((_, v)) = self.plant.as_ref().filter(|p| t >= p.0) {
-                assert!(e.renderer.variants.apply(v).is_empty(), "unknown variant to plant: {v}");
-            }
-        };
-        plant(e, start);
-        // Load the surroundings with the picture kept tiny, and let all blending finish.
-        e.next_pose = None;
-        settle(e, &self.tiny, at(e, start));
-        let eye = [(&self.wide.view, self.wide.pose)];
+    fn fly(&self, e: &mut Engine, view: &View, start: f64, dt: f64, n: usize, mut each: impl FnMut(usize, Step)) {
+        let at = |e: &Engine, t: f64| self.route.pose(&e.system, t);
+        let eye = [(&view.view, view.pose)];
         let mut held: Option<Vec<u8>> = None;
         for i in 0..=n {
             let t = start + i as f64 * dt;
-            plant(e, t);
+            self.plant(e, t);
             let next = at(e, t + dt);
             e.next_pose = Some(next);
-            self.wide.frame(e, at(e, t), if i == 0 { 1.0 / FINE } else { dt });
+            view.frame(e, at(e, t), if i == 0 { 1.0 / FINE } else { dt });
             if let Some(old) = held.take() {
-                let new = read_pixels(self.g, &self.wide.tex);
-                let (map, specks) = compare(&light(&old), &light(&new), self.wide.dims(), self.wide.degrees());
+                let new = read_pixels(self.g, &view.tex);
+                let (map, specks) = compare(&view.light(&old), &view.light(&new), view.dims(), view.degrees());
                 each(i - 1, Step { map, specks, old, new });
             }
             if i < n {
-                e.hold(next, dt, self.wide.size, &eye);
-                held = Some(read_pixels(self.g, &self.wide.tex));
+                e.hold(next, dt, view.size, &eye);
+                held = Some(read_pixels(self.g, &view.tex));
             }
         }
         e.next_pose = None;
@@ -113,18 +144,29 @@ impl Flight<'_> {
     /// The largest single-frame jump between `start` and `start + len`.
     fn jump(&self, e: &mut Engine, start: f64, len: f64) -> Jump {
         let mut steps = Vec::new();
-        self.fly(e, start, 1.0 / FINE, (len * FINE).ceil() as usize, |_, s| steps.push(s));
+        self.approach(e, start);
+        self.fly(e, &self.wide, start, 1.0 / FINE, (len * FINE).ceil() as usize, |_, s| steps.push(s));
         let maps: Vec<&Map> = steps.iter().map(|s| &s.map).collect();
         let (i, spot, size) = sudden(&maps).into_iter().enumerate().fold((0, 0, 0.0), |a, (i, (spot, v))| if v > a.2 { (i, spot, v) } else { a });
         let s = steps.swap_remove(i);
-        Jump { t: start + (i + 1) as f64 / FINE, size, index: spot, spot: s.map.spot(spot), old: s.old, new: s.new }
+        Jump { kind: Kind::Pop, t: start + (i + 1) as f64 / FINE, size, seen: 0.0, spot: s.map.spot(spot), old: s.old, new: s.new }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// The change comes all at once, however slowly time passes.
+    Pop,
+    /// The change shrinks with the time step: something slides or swims while the head moves.
+    Swim,
 }
 
 struct Jump {
     t: f64,
+    kind: Kind,
     size: f32,
-    index: usize,
+    /// Visibility when this step is repeated from a fresh start.
+    seen: f32,
     spot: Spot,
     old: Vec<u8>,
     new: Vec<u8>,
@@ -267,7 +309,7 @@ pub fn run(a: &Args) {
     let (width, hz, out) = (a.num("width", 512.0) as u32, a.num("hz", 10.0), a.get("out", "out/continuity"));
     let most = a.num("events", 3.0) as usize;
     let plant = a.get("plant", "");
-    println!("{:<9} {:>5} {:>6} {:>5} {:>6} {:>8} {:>6}  worst jumps (x just visible @ seconds, cause, degrees wide)", "route", "pops", "worst", "drift", "specks", "shimmer", "eyes");
+    println!("{:<9} {:>5} {:>6} {:>5} {:>6} {:>8} {:>6}  worst jumps (x just visible @ seconds, cause, degrees wide)", "route", "pops", "worst", "swim", "specks", "shimmer", "eyes");
     for name in names {
         let (route, len) = routes::by_name(name).expect("unknown route");
         let f = Flight {
@@ -282,33 +324,65 @@ pub fn run(a: &Args) {
 
         // Coarse pass: where does the picture change more than around it?
         let (mut maps, mut specks) = (Vec::new(), 0);
-        f.fly(&mut e, from, 1.0 / hz, ((to - from) * hz).round() as usize, |_, s| {
+        f.load(&mut e, from);
+        f.fly(&mut e, &f.wide, from, 1.0 / hz, ((to - from) * hz).round() as usize, |_, s| {
             maps.push(s.map);
             specks += s.specks;
         });
         let specks = specks as f32 / maps.len() as f32;
-        let mut drift: Vec<f32> = maps.iter().map(|m| m.worst().1).collect();
-        drift.sort_unstable_by(f32::total_cmp);
         let mut found: Vec<(usize, f32)> = sudden(&maps.iter().collect::<Vec<_>>()).into_iter().map(|s| s.1).enumerate().filter(|s| s.1 > REPORT).collect();
         found.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         drop(maps);
 
-        // Fine pass: a blend shrinks with the step, a pop does not.
+        // Fine pass at the headset's frame rate. Then time slows down eightfold at each jump: a slide shrinks with
+        // the step, a pop does not.
         let tries = found.len().min(most * 2);
-        let mut jumps: Vec<(f64, Jump)> = found[..tries].iter().map(|(i, _)| from + *i as f64 / hz).map(|t| (t, f.jump(&mut e, t, 1.0 / hz))).filter(|j| j.1.size > REPORT).collect();
-        jumps.sort_unstable_by(|a, b| b.1.size.total_cmp(&a.1.size));
-        let pops = jumps.len();
+        let mut jumps = Vec::new();
+        for (i, _) in &found[..tries] {
+            let mut j = f.jump(&mut e, from + *i as f64 / hz, 1.0 / hz);
+            if j.size < REPORT {
+                continue;
+            }
+            let start = j.t - 1.0 / FINE;
+            f.approach(&mut e, start);
+            // Supersampled, so that an edge cannot jump just by reaching the next sample.
+            let (close, spot) = f.wide.close_up(&g, j.spot);
+            f.fly(&mut e, &close, start, 1.0 / FINE, 1, |_, s| j.seen = s.map.at(spot));
+            f.approach(&mut e, start);
+            let mut slow = 0.0f32;
+            f.fly(&mut e, &close, start, 1.0 / FINE / 8.0, 8, |_, s| slow = slow.max(s.map.at(spot)));
+            if std::env::var("DBG").is_ok() {
+                println!("coarse {:.2} fine {:.2} size {:.1} {:?} close {:.1} slow {slow:.1}", from + *i as f64 / hz, j.t, j.size, j.spot, j.seen);
+                save_jump(&format!("/tmp/d/dbg-{:.2}.png", j.t), &j, f.wide.dims());
+            }
+            j.size = j.seen.max(slow);
+            if j.size < REPORT {
+                continue;
+            }
+            if slow < j.size * 0.5 {
+                j.kind = Kind::Swim;
+            }
+            jumps.push(j);
+        }
+        jumps.sort_unstable_by(|a, b| b.size.total_cmp(&a.size));
+        let worst = |k: Kind| jumps.iter().filter(|j| j.kind == k).map(|j| j.size).fold(0.0, f32::max);
+        let (pops, pop, swim) = (jumps.iter().filter(|j| j.kind == Kind::Pop).count(), worst(Kind::Pop), worst(Kind::Swim));
+        // Pops first: they are the ones to fix.
+        jumps.sort_by_key(|j| j.kind == Kind::Swim);
         jumps.truncate(most);
 
         // Leave out one part of the world at a time: the jump goes away with its cause.
         let all_on = e.renderer.variants;
         let mut causes = Vec::new();
-        for (_, j) in &jumps {
+        for j in &jumps {
+            let start = j.t - 1.0 / FINE;
+            f.approach(&mut e, start);
+            let (close, spot) = f.wide.close_up(&g, j.spot);
             let mut left = |part: &str| {
                 e.renderer.variants = all_on;
                 e.renderer.variants.apply(part);
                 let mut v = 0.0;
-                f.fly(&mut e, j.t - 1.0 / FINE, 1.0 / FINE, 1, |_, s| v = s.map.v[j.index]);
+                f.fly(&mut e, &close, start, 1.0 / FINE, 1, |_, s| v = s.map.at(spot));
                 v
             };
             // A jump that a fresh start does not repeat comes from what was loaded on the way.
@@ -321,12 +395,12 @@ pub fn run(a: &Args) {
                 }
             }
             causes.push(best.0);
+            e.renderer.variants = all_on;
         }
-        e.renderer.variants = all_on;
         let mut text = Vec::new();
-        for ((_, j), c) in jumps.iter().zip(&causes) {
+        for (j, c) in jumps.iter().zip(&causes) {
             save_jump(&format!("{out}/{name}-{:.2}.png", j.t), j, f.wide.dims());
-            text.push(format!("{:.1}@{:.2} {c} {:.1}", j.size, j.t, j.spot.size as f32 * f.wide.degrees()));
+            text.push(format!("{} {:.1}@{:.2} {c} {:.1}", if j.kind == Kind::Pop { "pop" } else { "swim" }, j.size, j.t, j.spot.size as f32 * f.wide.degrees()));
         }
 
         // Still moments: aliasing and the two eyes.
@@ -343,8 +417,8 @@ pub fn run(a: &Args) {
         println!(
             "{name:<9} {:>5} {:>6.1} {:>5.1} {specks:>6.1} {:>8} {:>5.1}%  {}",
             format!("{pops}{more}"),
-            jumps.first().map_or(0.0, |j| j.1.size),
-            drift.get(drift.len() / 2).copied().unwrap_or(0.0),
+            pop,
+            swim,
             format!("{flicker:.1}%{}", if check > flicker * 0.3 { "?" } else { "" }),
             eyes,
             if text.is_empty() { "-".into() } else { text.join(" | ") }

@@ -1,7 +1,7 @@
 //! How visible is the difference between two pictures of the same view?
 //!
 //! A deliberately small model of contrast sensitivity: the signed difference is averaged over squares from
-//! one pixel to about ten degrees, divided by the local brightness, and compared with the contrast a
+//! two pixels to about ten degrees, divided by the local brightness, and compared with the contrast a
 //! person can just see at that size. 1 means just visible. It is meant for ranking and for comparing
 //! builds; docs/CONTINUITY.md says how it was checked.
 
@@ -35,12 +35,20 @@ impl Map {
     pub fn spot(&self, mut i: usize) -> Spot {
         for (l, &(w, h)) in self.levels.iter().enumerate() {
             if i < w * h {
+                let l = l + 1;
                 return Spot { x: (i % w) << l, y: (i / w) << l, size: 1 << l };
             }
             i -= w * h;
         }
         unreachable!("index outside the map")
     }
+    /// Visibility of one square; it must be one of this map's.
+    pub fn at(&self, s: Spot) -> f32 {
+        let l = s.size.trailing_zeros() as usize - 1;
+        let first: usize = self.levels[..l].iter().map(|(w, h)| w * h).sum();
+        self.v[first + (s.y / s.size) * self.levels[l].0 + s.x / s.size]
+    }
+    #[cfg(test)]
     pub fn worst(&self) -> (usize, f32) {
         self.v.iter().copied().enumerate().fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a })
     }
@@ -111,7 +119,10 @@ pub fn compare(a: &[[f32; 3]], b: &[[f32; 3]], (mut w, mut h): (usize, usize), d
         })
         .collect();
     let specks = take_specks(&mut v, w, h);
-    let (mut levels, mut out, mut size) = (Vec::new(), Vec::new(), degrees);
+    // A single pixel of an edge flips with the smallest change, so the smallest square is 2 x 2.
+    v = halve(&v, w, h);
+    (w, h) = (w / 2, h / 2);
+    let (mut levels, mut out, mut size) = (Vec::new(), Vec::new(), degrees * 2.0);
     while w > 0 && h > 0 && size < 12.0 {
         let need = THRESHOLD * (1.0 + (SPOT / size).powi(2)).sqrt();
         levels.push((w, h));
@@ -148,6 +159,7 @@ mod tests {
     fn finds_a_planted_change_where_it_is() {
         let (s, v) = worst(&grey(|_, _| 0.3), &grey(square(64, 16, 0.1)));
         assert!(v > 3.0, "{v}");
+        assert_eq!(compare(&grey(|_, _| 0.3), &grey(square(64, 16, 0.1)), (W, W), 0.15).0.at(s), v);
         assert!(s.x >= 64 && s.y >= 64 && s.x + s.size <= 80, "{s:?}");
     }
 

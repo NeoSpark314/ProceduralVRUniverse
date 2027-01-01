@@ -112,9 +112,7 @@ impl Engine {
 
     /// Advances by `dt` seconds and draws. `eyes` pairs a target with its pose.
     pub fn frame(&mut self, dt: f64, input: &Input, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
-        let t0 = Instant::now();
         let dt = dt.clamp(0.0, 0.1);
-        self.time += dt;
         match &mut self.route {
             Some((route, t)) => {
                 *t += dt;
@@ -123,6 +121,13 @@ impl Engine {
             }
             None => self.pilot.step(&self.system, input, dt),
         }
+        self.draw(dt, size, eyes);
+    }
+
+    /// Like `frame`, but leaves the pilot exactly where it is.
+    pub fn draw(&mut self, dt: f64, size: (u32, u32), eyes: &[(&wgpu::TextureView, EyePose)]) {
+        let t0 = Instant::now();
+        self.time += dt;
 
         // Everything is drawn relative to the point between the eyes.
         let n = eyes.len().max(1) as f32;
