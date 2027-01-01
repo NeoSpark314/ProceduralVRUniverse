@@ -81,6 +81,17 @@ fn landmark_shadow(rel: vec3f) -> f32 {
     }
     return out;
 }
+// Thickness of the cloud sea, 0..1: thin at its edges, swelling towards its middle.
+fn cloud_mass(cover: f32) -> f32 { let x = clamp((cover - 0.47) / 0.45, 0.0, 1.0); return x * (2.0 - x); }
+// Shadow of the cloud sea on what lies below. From far away the clouds seem to float higher than
+// they do, so their shadows stay visible and lift them off the ground.
+fn sea_shadow(radial: vec3f, alt: f32, dist: f32) -> f32 {
+    if (g.sea.z < 0.5) { return 1.0; }
+    let mu = dot(radial, g.sun.xyz);
+    let lift = max(g.sea.x - alt, 0.0) * mix(1.0, 2.6, smoothstep(20000.0, 160000.0, dist)) / max(mu, 0.16);
+    let c = sea_cover(normalize(radial * g.planet.w + g.sun.xyz * lift));
+    return 1.0 - 0.80 * smoothstep(0.45, 0.58, c) * (1.0 - smoothstep(g.sea.x - 300.0, g.sea.x + 200.0, alt));
+}
 fn sea_cover(radial: vec3f) -> f32 { return textureSampleLevel(t_cloud, lin, radial, 0.0).b; }
 const CLOUD_TINT = vec3f(1.06, 0.97, 0.85);
 // Colour of cloud seen from inside or as a soft edge.
@@ -92,7 +103,7 @@ fn mist_color(radial: vec3f) -> vec3f {
 // their colour, while the horizon still fades.
 fn clear_air(dir: vec3f, dist: f32) -> vec4f {
     let level = 1.0 - smoothstep(0.08, 0.45, -dot(dir, g.up.xyz));
-    return air(dir, dist * mix(1.0, mix(0.28, 1.0, smoothstep(12000.0, 90000.0, dist) * level), g.sea.z));
+    return air(dir, dist * mix(1.0, mix(0.28, 1.0, smoothstep(5000.0, 70000.0, dist) * level), g.sea.z));
 }
 // Haze and the cloud sea's mist between the head and a point at a height.
 fn veil(rel: vec3f, height: f32) -> vec4f {
@@ -234,4 +245,6 @@ fn piles(rel: vec3f) -> vec4f {
     return out;
 }
 // Height of the cloud surface against its mean level, from billows and piles, each 0..1.
-fn sea_shape(h: f32, pile: f32) -> f32 { return (h - 0.5) * g.sea.y * 2.6 + pile * (180.0 + 620.0 * h); }
+fn sea_shape(h: f32, pile: f32, cover: f32) -> f32 {
+    return (h - 0.5) * g.sea.y * 2.6 + pile * (180.0 + 620.0 * h) + (cloud_mass(cover) - 0.4) * 750.0;
+}

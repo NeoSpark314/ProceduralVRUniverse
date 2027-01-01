@@ -41,8 +41,9 @@ fn rock_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     // Height above the cloud surface at this place, not above its mean level.
     let P = o.rel - g.planet.xyz;
     let pile = piles(o.rel).w;
-    o.sheet = vec3f(f32(i) / 64.0, p.y * r.height, h - g.sea.x - sea_shape(billow_height(P, sides(o.up), 150.0), pile));
-    o.soak = smoothstep(0.42, 0.55, sea_cover(o.up) + pile * 0.65);
+    let c = sea_cover(o.up) + pile * 0.65;
+    o.sheet = vec3f(f32(i) / 64.0, p.y * r.height, h - g.sea.x - sea_shape(billow_height(P, sides(o.up), 150.0), pile, c));
+    o.soak = smoothstep(0.42, 0.55, c);
     o.scale = r.height;
     return o;
 }

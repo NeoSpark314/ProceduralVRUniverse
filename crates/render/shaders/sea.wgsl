@@ -29,8 +29,10 @@ fn sea_vs(@builtin(vertex_index) vi: u32) -> SeaV {
     let ground = flat_dir * (R * s) - up * (2.0 * R * half * half + alt - g.sea.x);
     let around = piles(ground);
     let pile = around.w;
-    let cover = smoothstep(0.42, 0.60, sea_cover(n) + pile * 0.65);
-    let H = g.sea.x + sea_shape(h, pile) - (1.0 - cover) * 1700.0;
+    let c = sea_cover(n) + pile * 0.65;
+    // Nearby the edges pour down to the ground. Far away the mesh is too coarse for that, and a flat edge looks the same.
+    let cover = smoothstep(0.42, 0.60, c);
+    let H = g.sea.x + sea_shape(h, pile, c) - (1.0 - cover) * mix(1700.0, 0.0, smoothstep(20000.0, 70000.0, length(ground)));
     var o: SeaV;
     o.pile = around;
     o.rel = flat_dir * ((R + H) * s) + up * (H - alt - (R + H) * 2.0 * half * half);
@@ -60,16 +62,20 @@ fn sea_fs(i: SeaV) -> @location(0) vec4f {
         a = billow_at(P, w, TILE_A, max(log2(px / TILE_A * 512.0) + 0.7, 2.1));
         b = billow_at(P, w, TILE_B, max(log2(px / TILE_B * 512.0) + 0.7, 3.3));
     }
-    if (far > 0.0) { wide = billow_at(P, w, TILE_FAR, max(log2(px / TILE_FAR * 512.0), 0.0) + 1.0); }
-    let edge = base + (a.height - 0.5) * 0.10 + (b.height - 0.5) * 0.05;
+    if (far > 0.0) { wide = billow_at(P, w, TILE_FAR, max(log2(px / TILE_FAR * 512.0), 0.0) + 0.4); }
+    let edge = base + mix((a.height - 0.5) * 0.10 + (b.height - 0.5) * 0.05, (wide.height - 0.5) * 0.14, far);
     // Seen from orbit, unlit cloud would only fray the dark rim of the planet.
     let night = mix(1.0, smoothstep(-0.01, 0.07, dot(up, sun)), smoothstep(60000.0, 110000.0, dist));
     let alpha = smoothstep(0.47, 0.515, edge) * smoothstep(50.0, 520.0, dist) * night;
     if (alpha < 0.01) { discard; }
     let h = mix(a.height * 0.62 + b.height * 0.38, wide.height, far * 0.8);
-    let slope = (mix(a.slope * (2.3 + pile.w) + b.slope * 0.75, wide.slope * 6.0, far)) * g.sea.y;
-    let N = normalize(up - slope - pile.xyz * 420.0);
+    let slope = (mix(a.slope * (2.3 + pile.w) + b.slope * 0.75, wide.slope * 10.0, far)) * g.sea.y;
     let mu = dot(up, sun);
+    // The sea is thicker in its middle. One look towards the sun tells how the mass slopes there.
+    let sunward = normalize(sun - up * mu + vec3f(1e-5));
+    let reach = mix(2500.0, 5000.0, far);
+    let rise = cloud_mass(sea_cover(normalize(up + sunward * (reach / g.planet.w))) + pile.w * 0.65) - cloud_mass(base);
+    let N = normalize(up - slope - pile.xyz * 420.0 - sunward * (rise / reach * mix(1500.0, 5200.0, far)));
     let below = step(0.0, dot(dir, up)) * step(g.up.w, g.sea.x);
     let shade = landmark_shadow(i.rel);
     // Cloud scatters light: it wraps around, and valleys stay darker than crowns.
@@ -80,8 +86,10 @@ fn sea_fs(i: SeaV) -> @location(0) vec4f {
     let broad = textureSampleLevel(t_cloud, lin, up.yzx, 0.0).r;
     let warm = mix(vec3f(1.0, 0.84, 0.72), vec3f(1.0, 0.97, 0.90), clamp(crown * 0.7 + 0.2 + (broad - 0.45) * 1.2, 0.0, 1.0));
     let silver = pow(max(dot(dir, sun), 0.0), 6.0) * 0.06;
-    var c = light * warm * (0.008 + 0.225 * wrap * (0.30 + 0.70 * crown) + silver) * mix(0.10, 1.0, shade) * smoothstep(-0.06, 0.10, mu)
-        + skylight(mu) * (0.30 + 0.28 * crown);
+    // Seen whole, the planet must read as a ball: the light falls off towards dusk.
+    let ball = mix(1.0, 0.18 + 0.95 * smoothstep(-0.05, 0.95, mu), smoothstep(40000.0, 200000.0, dist));
+    var c = light * warm * ball * (0.008 + 0.225 * wrap * (0.30 + 0.70 * crown) + silver) * mix(0.10, 1.0, shade) * smoothstep(-0.06, 0.10, mu)
+        + skylight(mu) * (0.30 + 0.28 * crown) * mix(1.0, 0.62, far);
     c = mix(c, light * 0.035 + skylight(mu) * (0.35 + 0.2 * b.height), below);
     let haze = clear_air(dir, dist);
     return vec4f(finish_color(c * haze.a + haze.rgb) * alpha, alpha);

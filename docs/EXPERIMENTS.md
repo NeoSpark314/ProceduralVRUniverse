@@ -61,6 +61,7 @@ Cloud banks showed no clear cost.
 | 2027-01-01 | Cloud sea reads one texture projection where one is enough, and only the scales in use | Same look. Together with the row above, medians went from 1.66 to 1.11 ms in hover, 1.71 to 1.16 in pillars and 2.01 to 1.60 in above; viewpoints moved slightly in between | yes |
 | 2027-01-01 | Layered rock with two levels of blocks, taller clouds, sea disc of 160 x 88 | Worst triangles, two eyes, 50 frames: transfer 1.12 million, lowland 0.78. RTX 6000 Ada, 3360 x 3520, interleaved builds: 16 to 34% slower than the second pass | yes |
 | 2027-01-01 | Cloud piles per vertex instead of per pixel, and open places skipped before any texture read | Same picture. Same card, interleaved: 8 to 20% faster. Medians: hover 1.36 ms, pillars 1.41, above 1.72, dusk 1.42, lowland 1.32. Against the second pass that is 9 to 12% slower in hover, pillars and dusk, level elsewhere | yes |
+| 2027-01-01 | Against the flat look: cloud sea shaded by its thickness, its shadow on the ground (one cube lookup), relief that leans more with distance, mountains of up to about 4 km, layered cliffs, a shadow strip per tree | Worst triangles, two eyes, 50 frames: transfer 1.18 million, lowland 0.97. GPU to be measured | yes |
 
 ## Worth trying next
 

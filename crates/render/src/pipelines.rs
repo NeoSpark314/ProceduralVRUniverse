@@ -33,6 +33,7 @@ pub struct Pipelines {
     pub grow_trees: wgpu::ComputePipeline,
     pub terrain: wgpu::RenderPipeline,
     pub tree: wgpu::RenderPipeline,
+    pub tree_shade: wgpu::RenderPipeline,
     pub body: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
     pub star: wgpu::RenderPipeline,
@@ -134,6 +135,7 @@ impl Pipelines {
         let space = |vs, fs, write, cull, blend| make(Draw { module: &space_mod, layout: &space_pl, vs, fs, write, cull, blend });
         Self {
             terrain: make(Draw { module: &terrain_mod, layout: &terrain_pl, vs: "vs", fs: "fs", write: true, cull: true, blend: false }),
+            tree_shade: make(Draw { module: &tree_mod, layout: &card_pl, vs: "shade_vs", fs: "shade_fs", write: false, cull: false, blend: true }),
             tree: make(Draw { module: &tree_mod, layout: &card_pl, vs: "tree_vs", fs: "tree_fs", write: true, cull: false, blend: false }),
             body: space("body_vs", "body_fs", true, true, false),
             sky: space("sky_vs", "sky_fs", false, false, false),

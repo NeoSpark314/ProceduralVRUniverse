@@ -3,7 +3,7 @@
 // that the GPU then draws without the CPU knowing its length.
 const PER_PATCH = 256u;
 struct Seen { planes: array<vec4f, 8>, eyes: u32, candidates: u32, pad0: u32, pad1: u32 }
-struct Args { vertices: u32, instances: atomic<u32>, first_vertex: u32, first_instance: u32 }
+struct Args { vertices: u32, instances: atomic<u32>, first_vertex: u32, first_instance: u32, shade_vertices: u32, shades: atomic<u32>, pad0: u32, pad1: u32 }
 @group(1) @binding(0) var<storage, read_write> grown: array<Tree>;
 @group(1) @binding(1) var<storage, read_write> args: Args;
 @group(1) @binding(2) var<uniform> seen: Seen;
@@ -46,7 +46,7 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let off = dir_offset(p.c0, p.half, p.u, p.au, p.v, p.av, q / 32.0);
     let foot = p.center + off * g.planet.w + (dir0 + off) * h;
     let dist = length(foot);
-    let tallest = 34.0 * g.style_b.y;
+    let tallest = 60.0 * g.style_b.y;
     if (dist > p.morph_end || !visible(foot, tallest)) { return; }
     let m = unpack4x8unorm(a.material);
     let up = normalize(dir0 + off);
@@ -57,11 +57,13 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     var t: Tree;
     t.foot = foot;
     // Trees rise out of the ground near the edge of their range instead of popping in.
-    t.tall = mix(13.0, 34.0, r2.y * r2.y) * (1.0 - smoothstep(p.morph_end * 0.72, p.morph_end, dist)) * g.style_b.y;
+    t.tall = mix(16.0, 42.0, r2.y * r2.y) * (1.0 - smoothstep(p.morph_end * 0.72, p.morph_end, dist)) * g.style_b.y;
     t.turn = r1.x * 6.28;
-    // A few golden trees among the dark ones, more where it is dry.
-    let warm = step(0.93 - 0.3 * (1.0 - smoothstep(0.35, 0.55, m.y)), r1.y);
-    let leaf = mix(leaf_color(g.pal), g.pal[1].rgb * vec3f(0.95, 0.75, 0.6), warm);
+    // Coral parasols among the dark conifers, more where it is dry.
+    let warm = step(0.970 - 0.10 * (1.0 - smoothstep(0.35, 0.55, m.y)), r1.y);
+    let leaf = mix(leaf_color(g.pal), vec3f(0.80, 0.27, 0.19), warm);
+    if (warm > 0.5) { t.tall *= -1.35; }
+    t.ground = a.normal;
     t.color = pack4x8unorm(vec4f(leaf * (0.75 + 0.6 * fract(r1.y * 7.0)) * 0.5, 0.0));
     // After sunset some trees glow; the golden ones turn pink.
     let mu = dot(up, g.sun.xyz);
@@ -72,5 +74,6 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     t.haze = vec2u(pack2x16float(haze.xy), pack2x16float(haze.zw));
     t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, 0.0)));
     let n = atomicAdd(&args.instances, 1u);
+    atomicAdd(&args.shades, 1u);
     if (n < arrayLength(&grown)) { grown[n] = t; }
 }
