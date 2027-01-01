@@ -35,13 +35,17 @@ pub struct Config {
     pub grove_edge: f64,
     pub grove_range: f64,
     pub max_groves: usize,
+    /// The smallest cells carry what covers the ground close by: grass, flowers and stones.
+    pub near_edge: f64,
+    pub near_range: f64,
+    pub max_near: usize,
     /// Seconds of flight to look ahead.
     pub look_ahead: f64,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96, scatter_margin: 130.0, grove_edge: 1200.0, grove_range: 6000.0, max_groves: 64 }
+        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96, scatter_margin: 130.0, grove_edge: 1200.0, grove_range: 6000.0, max_groves: 64, near_edge: 75.0, near_range: 420.0, max_near: 64 }
     }
 }
 
@@ -182,8 +186,9 @@ pub struct Streamer {
     /// Patches that carry trees, nearest first. Always from one level, so trees never move.
     pub scatter: Vec<DrawPatch>,
     pub groves: Vec<DrawPatch>,
-    /// Level and range of the cells for trees and for groves.
-    rings: [(u8, f64); 2],
+    pub near: Vec<DrawPatch>,
+    /// Level and range of the cells for trees, for groves, and for what is near.
+    rings: [(u8, f64); 3],
     pub requests: Vec<Request>,
     pub stats: Stats,
 }
@@ -216,7 +221,8 @@ impl Streamer {
             draws: Vec::with_capacity(1024),
             scatter: Vec::with_capacity(256),
             groves: Vec::with_capacity(256),
-            rings: [(cfg.scatter_edge, cfg.scatter_range), (cfg.grove_edge, cfg.grove_range)].map(|(edge, range)| ((radius * std::f64::consts::FRAC_PI_2 / edge).log2().round() as u8, range)),
+            near: Vec::with_capacity(256),
+            rings: [(cfg.scatter_edge, cfg.scatter_range), (cfg.grove_edge, cfg.grove_range), (cfg.near_edge, cfg.near_range)].map(|(edge, range)| ((radius * std::f64::consts::FRAC_PI_2 / edge).log2().round() as u8, range)),
             requests: Vec::with_capacity(cfg.budget + 6),
             stats: Stats::default(),
         };
@@ -281,6 +287,7 @@ impl Streamer {
         self.draws.clear();
         self.scatter.clear();
         self.groves.clear();
+        self.near.clear();
         self.requests.clear();
         self.wanted.clear();
         self.stats = Stats::default();
@@ -307,7 +314,7 @@ impl Streamer {
         self.issue_requests();
         // Near patches first, so hidden pixels are rejected early.
         self.draws.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
-        for (list, most) in [(&mut self.scatter, self.cfg.max_scatter), (&mut self.groves, self.cfg.max_groves)] {
+        for (list, most) in [(&mut self.scatter, self.cfg.max_scatter), (&mut self.groves, self.cfg.max_groves), (&mut self.near, self.cfg.max_near)] {
             list.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
             list.truncate(most);
         }
@@ -352,8 +359,7 @@ impl Streamer {
         for (k, (cell, range)) in self.rings.into_iter().enumerate() {
             if level == cell && trees && dist < range {
                 let d = self.draw(i, ctx, 1.0, dist, range);
-                let list = if k == 0 { &mut self.scatter } else { &mut self.groves };
-                list.push(d);
+                [&mut self.scatter, &mut self.groves, &mut self.near][k].push(d);
             }
         }
         let may_split = level < self.cfg.max_level;
@@ -437,8 +443,7 @@ impl Streamer {
             return;
         }
         let d = DrawPatch { id, frame, part, center: (frame.dir * self.radius - ctx.cam).as_vec3(), ..self.draw(i, ctx, 1.0, dist, range) };
-        let list = if k == 0 { &mut self.scatter } else { &mut self.groves };
-        list.push(d);
+        [&mut self.scatter, &mut self.groves, &mut self.near][k].push(d);
     }
 
     fn quarters(&self, i: u32, ctx: &Ctx, end: f64) -> [Quarter; 4] {

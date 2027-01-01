@@ -49,19 +49,51 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     // Cells further out carry groves: one entry stands for the trees of a wider place.
     let start = p.tile_small.w;
     let grove_of = start > 0.0;
-    let tallest = select(60.0, 110.0, grove_of) * g.style_b.y;
+    let small = start < 0.0;
+    let tallest = select(select(60.0, 110.0, grove_of) * g.style_b.y, 8.0, small);
     // Each has its own range, so the forest thins out instead of ending on a line.
     let own = fract(r1.x * 31.0 + r2.y * 17.0);
-    let end = p.morph_end * mix(0.62, 1.0, own);
+    let end = p.morph_end * mix(select(0.62, 0.30, small), 1.0, own);
     let begin = start * mix(0.50, 0.86, own);
     if (dist > end || dist < begin || !visible(foot, tallest)) { return; }
     // Nothing grows in rivers.
     let water = mix(mix(unpack2x16snorm(a.river), unpack2x16snorm(pool[i + 1u].river), f.x), mix(unpack2x16snorm(pool[i + 33u].river), unpack2x16snorm(pool[i + 34u].river), f.x), f.y) * vec2f(16000.0, 400.0);
-    if (water.y > 4.0 && abs(water.x) < water.y + 12.0) { return; }
+    if (water.y > 4.0 && abs(water.x) < water.y + select(12.0, 1.0, small)) { return; }
     let m = unpack4x8unorm(a.material);
     let up = normalize(dir0 + off);
     let slope = dot(oct_decode(a.normal), up);
-    let grove = textureSampleLevel(t_tile, rep, p.tile_big.xy + q / 32.0 * p.tile_big.z, 2.0).y;
+    let tile = p.tile_big.xy + q / 32.0 * p.tile_big.z;
+    let grove = textureSampleLevel(t_tile, rep, tile, 2.0).y;
+    if (small) {
+        // Grass wears the colour of the ground below it, so it can shrink away unseen. Stones lie anywhere.
+        let noise = mix(textureSampleLevel(t_tile, rep, tile, 2.0), textureSampleLevel(t_tile, rep, tile * 32.0, 3.0), 0.45);
+        let ground = ground_color(g.pal, g.style_b.x, h, slope, m.x, m.y, m.z, noise, grove, 0.25);
+        let shore = select(0.0, 0.10, water.y > 4.0 && abs(water.x) < water.y + 40.0);
+        let stone = r2.x < (0.035 + shore) * smoothstep(0.70, 0.85, slope);
+        let green = smoothstep(0.30, 0.52, m.y + noise.x * 0.5 - 0.25) * smoothstep(0.84, 0.93, slope) * smoothstep(16.0, 26.0, h) * smoothstep(0.30, 0.42, m.x) * (1.0 - smoothstep(900.0, 1400.0, h));
+        if (!stone && fract(r2.x * 9.0) > green * 0.92) { return; }
+        let fade = 1.0 - smoothstep(end * 0.70, end, dist);
+        let mu = dot(up, g.sun.xyz);
+        let haze = veil(foot, h);
+        let light = sun_light(h, mu) * cloud_shadow(up, h) * landmark_shadow(foot);
+        // Patches of flowers.
+        let bloom = !stone && grove > 0.52 && r1.y > 0.72;
+        var t: Tree;
+        t.foot = foot;
+        t.tall = select(mix(1.3, 2.8, r2.y), mix(0.9, 5.5, pow(r2.y, 4.0)), stone) * fade;
+        t.turn = r1.x * 6.28;
+        t.ground = a.normal;
+        let c = select(ground, rock_color(g.pal, g.style_b.x, h) * 0.8, stone);
+        t.color = pack4x8unorm(vec4f(c * 0.5, 0.0));
+        let petal = select(vec3f(0.95, 0.36, 0.24), vec3f(0.95, 0.75, 0.30), fract(r2.y * 5.0) > 0.6);
+        t.glow = pack4x8unorm(vec4f(petal * 0.5, select(0.0, 1.0, bloom)));
+        t.haze = vec2u(pack2x16float(haze.xy), pack2x16float(haze.zw));
+        t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, select(2.0, 3.0, stone))));
+        let n = atomicAdd(&args.instances, 1u);
+        atomicAdd(&args.shades, 1u);
+        if (n < arrayLength(&grown)) { grown[n] = t; }
+        return;
+    }
     if (r2.x > woodland(m.x, m.y, slope, h, grove) * 0.9) { return; }
 
     var t: Tree;

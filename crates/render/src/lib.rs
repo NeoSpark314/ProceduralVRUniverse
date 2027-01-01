@@ -20,8 +20,8 @@ pub use uniforms::*;
 
 pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const MAX_DRAWS: usize = 1024;
-/// Cells with single trees plus cells with groves.
-pub const MAX_SCATTER: usize = 96 + 64;
+/// Cells with single trees, cells with groves, and cells with grass and stones.
+pub const MAX_SCATTER: usize = 96 + 64 + 64;
 const TREE_RANGE: f32 = 1750.0;
 const TREES_PER_PATCH: u32 = 256;
 const TREE_VERTS: u32 = 30;
@@ -141,6 +141,8 @@ pub struct Frame<'a> {
     pub scatter: &'a [DrawPatch],
     /// Patches that carry groves, further out.
     pub groves: &'a [DrawPatch],
+    /// Small patches that carry grass and stones, close by.
+    pub near: &'a [DrawPatch],
     pub requests: &'a [Request],
     pub style: &'a Style,
 }
@@ -713,10 +715,10 @@ impl Renderer {
 
     fn write_scatter(&mut self, frame: &Frame, eyes: &[Eye]) {
         self.read_tree_count();
-        self.scatter_count = if self.variants.trees { (frame.scatter.len() + frame.groves.len()).min(MAX_SCATTER) as u32 } else { 0 };
+        self.scatter_count = if self.variants.trees { (frame.scatter.len() + frame.groves.len() + frame.near.len()).min(MAX_SCATTER) as u32 } else { 0 };
         if self.scatter_count > 0 {
             let from = frame.scatter.first().map_or(TREE_RANGE, |d| d.morph_end);
-            let all = frame.scatter.iter().map(|d| GpuPatch::for_trees(d, 0.0)).chain(frame.groves.iter().map(|d| GpuPatch::for_trees(d, from)));
+            let all = frame.scatter.iter().map(|d| GpuPatch::for_trees(d, 0.0)).chain(frame.groves.iter().map(|d| GpuPatch::for_trees(d, from))).chain(frame.near.iter().map(|d| GpuPatch::for_trees(d, -1.0)));
             let v: Vec<GpuPatch> = all.take(MAX_SCATTER).collect();
             self.queue.write_buffer(&self.scatter, 0, bytemuck::cast_slice(&v));
             self.queue.write_buffer(&self.tree_args, 0, bytemuck::cast_slice(&[TREE_VERTS, 0u32, 0, 0, 6, 0, 0, 0]));

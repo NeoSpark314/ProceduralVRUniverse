@@ -28,9 +28,11 @@ pub enum Route {
     Cave,
     /// Low along a river.
     River,
+    /// Just above the ground, between the trees.
+    Meadow,
 }
 
-pub const ALL: [(&str, Route, f64); 11] = [
+pub const ALL: [(&str, Route, f64); 12] = [
     ("lowland", Route::Lowland, 30.0),
     ("ascent", Route::Ascent, 30.0),
     ("descent", Route::Descent, 30.0),
@@ -42,6 +44,7 @@ pub const ALL: [(&str, Route, f64); 11] = [
     ("orbit", Route::Orbit, 12.0),
     ("cave", Route::Cave, 12.0),
     ("river", Route::River, 30.0),
+    ("meadow", Route::Meadow, 20.0),
 ];
 
 pub fn by_name(name: &str) -> Option<(Route, f64)> {
@@ -261,7 +264,7 @@ impl Route {
     pub fn pose(self, sys: &System, t: f64) -> (DVec3, DQuat) {
         let home = &sys.bodies[sys.home];
         let view = viewpoint(sys, self == Route::Dusk);
-        let (up0, flat0) = if self == Route::Lowland { lowland(sys) } else { (view.up, view.flat) };
+        let (up0, flat0) = if matches!(self, Route::Lowland | Route::Meadow) { lowland(sys) } else { (view.up, view.flat) };
         let r = home.radius();
         match self {
             Route::Hover | Route::Dusk => {
@@ -310,6 +313,20 @@ impl Route {
                 let bank = (t * 0.45).sin() * 0.22;
                 let q = look(fwd - dir * 0.10, dir) * DQuat::from_rotation_z(bank);
                 (home.position + dir * (r + h / sum + 260.0), q)
+            }
+            Route::Meadow => {
+                let d = t * 30.0;
+                let (mut h, mut sum) = (0.0, 0.0);
+                for k in -6..=6 {
+                    let x = k as f64 / 7.0;
+                    let weight = (1.0 - x * x).powi(2);
+                    h += weight * home.ground(along(up0, flat0, r, d + k as f64 * 20.0).0);
+                    sum += weight;
+                }
+                let (dir, fwd) = along(up0, flat0, r, d);
+                let side = fwd.cross(dir);
+                let yaw = (t * 0.3).sin() * 0.5;
+                (home.position + dir * (r + h / sum + 9.0), look(fwd * yaw.cos() + side * yaw.sin() - dir * 0.10, dir))
             }
             Route::River => {
                 let course = river(sys);
@@ -379,7 +396,9 @@ mod tests {
                 let rel = p - b.position;
                 let h = rel.length() - b.radius() - b.ground(rel.normalize());
                 assert!(!sys.rocks.solid(b.radius(), rel, 10.0) || sys.nearest(p) != sys.home, "{name} hits a rock at {i}");
-                assert!(h > 20.0, "{name} at {:.1} s: {h:.0} m", i as f64 / 30.0);
+                // The meadow flight is meant to be low: about 9 m, a little less over bumps.
+                let least = if route == Route::Meadow { 5.0 } else { 20.0 };
+                assert!(h > least, "{name} at {:.1} s: {h:.0} m", i as f64 / 30.0);
                 if let Some(l) = last {
                     assert!(l.angle_between(q).min(std::f64::consts::TAU - l.angle_between(q)) < 0.15, "{name} jerks at {:.2} s", i as f64 / 30.0);
                 }

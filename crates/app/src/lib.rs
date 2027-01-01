@@ -195,17 +195,18 @@ impl Engine {
                 s.draws.retain(|d| !hidden_by_sea(body, cam, d));
                 s.scatter.retain(|d| !hidden_by_sea(body, cam, d));
                 s.groves.retain(|d| !hidden_by_sea(body, cam, d));
+                s.near.retain(|d| !hidden_by_sea(body, cam, d));
             }
         }
         let there = self.streamer.as_ref().is_some_and(|s| !s.1.draws.is_empty() || self.arrived > 0.0);
         self.arrived = if there { closeness.min(self.arrived + dt / ARRIVAL_TIME) } else { 0.0 };
         let t1 = Instant::now();
 
-        let (draws, scatter, groves, requests, stats) = match &self.streamer {
-            Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.groves[..], &s.requests[..], s.stats),
-            None => (&[][..], &[][..], &[][..], &[][..], Default::default()),
+        let (draws, scatter, groves, near, requests, stats) = match &self.streamer {
+            Some((_, s)) => (&s.draws[..], &s.scatter[..], &s.groves[..], &s.near[..], &s.requests[..], s.stats),
+            None => (&[][..], &[][..], &[][..], &[][..], &[][..], Default::default()),
         };
-        let frame = Frame { head, time: self.time, system: &self.system, active, arrived: self.arrived as f32, draws, scatter, groves, requests, style: &self.style };
+        let frame = Frame { head, time: self.time, system: &self.system, active, arrived: self.arrived as f32, draws, scatter, groves, near, requests, style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
         let t2 = Instant::now();
@@ -231,11 +232,11 @@ impl Engine {
         let head = self.last_head.expect("hold needs a frame before it");
         let poses: Vec<EyePose> = eyes.iter().map(|e| e.1).collect();
         let views = eye_views(head, position, rotation, &poses);
-        let (active, draws, scatter, groves) = match &self.streamer {
-            Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..], &s.groves[..]),
-            None => (None, &[][..], &[][..], &[][..]),
+        let (active, draws, scatter, groves, near) = match &self.streamer {
+            Some((i, s)) => (Some(*i), &s.draws[..], &s.scatter[..], &s.groves[..], &s.near[..]),
+            None => (None, &[][..], &[][..], &[][..], &[][..]),
         };
-        let frame = Frame { head, time: self.time + dt, system: &self.system, active, arrived: self.arrived as f32, draws, scatter, groves, requests: &[], style: &self.style };
+        let frame = Frame { head, time: self.time + dt, system: &self.system, active, arrived: self.arrived as f32, draws, scatter, groves, near, requests: &[], style: &self.style };
         let targets: Vec<Eye> = eyes.iter().zip(&views).map(|((t, _), v)| Eye { target: t, view: *v }).collect();
         self.renderer.render(&frame, size, &targets);
     }

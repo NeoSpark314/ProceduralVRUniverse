@@ -124,7 +124,7 @@ pub struct GpuPatch {
 
 impl GpuPatch {
     /// Trees use the second tile slot for the place of their cell in a coarser patch. `from` is zero
-    /// for single trees, and for groves the distance where single trees end.
+    /// for single trees, for groves the distance where single trees end, and negative for grass and stones.
     pub fn for_trees(d: &DrawPatch, from: f32) -> Self {
         let [x, y, size] = d.part;
         Self { tile_small: [x, y, size, from], ..Self::new(d) }

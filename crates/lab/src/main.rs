@@ -22,7 +22,7 @@ const HELP: &str = "pvu-lab <command> [key=value ...]
   views   out=out/views pick=hover,cave variants=...   draws the standard views
   compare old=DIR new=DIR sheet=out/compare.png        says which of them changed (see scripts/check.py)
 
-routes:   lowland, ascent, descent, transfer, hover, dusk, pillars, above, orbit, cave, river, all (replay only)
+routes:   lowland, ascent, descent, transfer, hover, dusk, pillars, above, orbit, cave, river, meadow, all (replay only)
 variants: gen=gpu|cpu haze=vertex|pixel skirts=on|off trees=on|off levels=on|off banks=on|off sea=on|off rocks=on|off under=on|off  (comma separated)";
 
 struct Args(Vec<(String, String)>);
@@ -212,7 +212,7 @@ fn parity_check() -> (f32, f32) {
     let v = t.create_view(&Default::default());
     let eye = pvu_render::EyeView::new(Default::default(), Default::default(), [-1.0, 1.0, -1.0, 1.0], 0.1);
     let head = b.position + DVec3::Y * (b.radius() + 1000.0);
-    let frame = pvu_render::Frame { head, time: 0.0, system: &sys, active: Some(sys.home), arrived: 1.0, draws: &[], scatter: &[], groves: &[], requests: &requests, style: &Default::default() };
+    let frame = pvu_render::Frame { head, time: 0.0, system: &sys, active: Some(sys.home), arrived: 1.0, draws: &[], scatter: &[], groves: &[], near: &[], requests: &requests, style: &Default::default() };
     r.render(&frame, (16, 16), &[pvu_render::Eye { target: &v, view: eye }]);
     let size = (PATCH_VERTS * size_of::<Vertex>()) as u64;
     let (mut dh, mut dn) = (0.0f32, 0.0f32);

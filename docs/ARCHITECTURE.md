@@ -45,6 +45,7 @@ When two goals conflict, the lower number wins.
 - **Water is terrain.** Ground below sea level is flattened and shaded as water, so there is no blending and no overdraw.
 - **Trees are not stored.** A tree instance looks up its ground in the patch pool and decides from climate and slope
   whether it exists. They always come from one patch level, so they never move.
+  Grass, flowers and stones within 420 m come from the same pass and the same draw call, on smaller cells.
 - **Haze** comes from a volume laid out by horizon, sun direction and distance. It works from the ground and from space,
   and does not change when the head turns.
 - **Depth** is reversed 32-bit float with no far plane, so a cockpit and a planet fit in one range.
