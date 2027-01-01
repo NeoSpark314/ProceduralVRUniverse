@@ -117,7 +117,13 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let light = sun_light(h, mu) * cloud_shadow(up, h) * landmark_shadow(foot);
     t.haze = vec2u(pack2x16float(haze.xy), pack2x16float(haze.zw));
     t.light = vec2u(pack2x16float(light.xy), pack2x16float(vec2f(light.z, select(0.0, 1.0, grove_of && warm < 0.5))));
-    let n = atomicAdd(&args.instances, 1u);
-    atomicAdd(&args.shades, 1u);
-    if (n < arrayLength(&grown)) { grown[n] = t; }
+    // Near ones are made of several parts, and each part is one entry of the list.
+    let fine = !grove_of && dist < fine_from(warm > 0.5);
+    let parts = select(1u, select(13u, 16u, warm > 0.5), fine);
+    let n = atomicAdd(&args.instances, parts);
+    atomicAdd(&args.shades, parts);
+    for (var k = 0u; k < parts; k++) {
+        if (fine) { t.light.y = pack2x16float(vec2f(light.z, 10.0 + f32(k))); }
+        if (n + k < arrayLength(&grown)) { grown[n + k] = t; }
+    }
 }
