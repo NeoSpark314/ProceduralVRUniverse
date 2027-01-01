@@ -29,13 +29,17 @@ pub struct Config {
     /// How far they are drawn.
     pub scatter_range: f64,
     pub max_scatter: usize,
+    /// Wider cells carry groves, which take over where single trees end.
+    pub grove_edge: f64,
+    pub grove_range: f64,
+    pub max_groves: usize,
     /// Seconds of flight to look ahead.
     pub look_ahead: f64,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96 }
+        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1750.0, max_scatter: 96, grove_edge: 1200.0, grove_range: 6000.0, max_groves: 64 }
     }
 }
 
@@ -162,7 +166,9 @@ pub struct Streamer {
     pub draws: Vec<DrawPatch>,
     /// Patches that carry trees, nearest first. Always from one level, so trees never move.
     pub scatter: Vec<DrawPatch>,
-    scatter_level: u8,
+    pub groves: Vec<DrawPatch>,
+    /// Level and range of the cells for trees and for groves.
+    rings: [(u8, f64); 2],
     pub requests: Vec<Request>,
     pub stats: Stats,
 }
@@ -194,7 +200,8 @@ impl Streamer {
             wanted: Vec::with_capacity(1024),
             draws: Vec::with_capacity(1024),
             scatter: Vec::with_capacity(256),
-            scatter_level: (radius * std::f64::consts::FRAC_PI_2 / cfg.scatter_edge).log2().round() as u8,
+            groves: Vec::with_capacity(256),
+            rings: [(cfg.scatter_edge, cfg.scatter_range), (cfg.grove_edge, cfg.grove_range)].map(|(edge, range)| ((radius * std::f64::consts::FRAC_PI_2 / edge).log2().round() as u8, range)),
             requests: Vec::with_capacity(cfg.budget + 6),
             stats: Stats::default(),
         };
@@ -253,6 +260,7 @@ impl Streamer {
         self.time = time;
         self.draws.clear();
         self.scatter.clear();
+        self.groves.clear();
         self.requests.clear();
         self.wanted.clear();
         self.stats = Stats::default();
@@ -279,8 +287,10 @@ impl Streamer {
         self.issue_requests();
         // Near patches first, so hidden pixels are rejected early.
         self.draws.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
-        self.scatter.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
-        self.scatter.truncate(self.cfg.max_scatter);
+        for (list, most) in [(&mut self.scatter, self.cfg.max_scatter), (&mut self.groves, self.cfg.max_groves)] {
+            list.sort_unstable_by(|a, b| a.distance.total_cmp(&b.distance));
+            list.truncate(most);
+        }
         self.stats.drawn = self.draws.len() as u32;
         self.stats.resident = self.cfg.slots - self.free.len() as u32;
         self.stats.in_flight = self.in_flight as u32;
@@ -314,9 +324,12 @@ impl Streamer {
         let vis = self.visible(n, ctx, closest);
         let (level, n_id) = (n.id.level, n.id);
         let child_range = self.range(level + 1);
-        if level == self.scatter_level && vis && dist < self.cfg.scatter_range {
-            let d = self.draw(i, ctx, 1.0, dist, self.cfg.scatter_range);
-            self.scatter.push(d);
+        for (k, (cell, range)) in self.rings.into_iter().enumerate() {
+            if level == cell && vis && dist < range {
+                let d = self.draw(i, ctx, 1.0, dist, range);
+                let list = if k == 0 { &mut self.scatter } else { &mut self.groves };
+                list.push(d);
+            }
         }
         let may_split = level < self.cfg.max_level;
         let split = may_split && dist < child_range;
@@ -358,32 +371,36 @@ impl Streamer {
             let end = if level == 0 { f64::from(f32::MAX) } else { self.range(level) };
             let d = self.draw(i, ctx, fade, dist, end);
             self.draws.push(d);
-            if level < self.scatter_level && level + MAX_COARSER >= self.scatter_level && dist < self.cfg.scatter_range {
-                self.scatter_coarse(i, n_id, [0.0, 0.0, 1.0], ctx);
+            for (k, (cell, range)) in self.rings.into_iter().enumerate() {
+                if level < cell && level + MAX_COARSER >= cell && dist < range {
+                    self.scatter_coarse(i, n_id, [0.0, 0.0, 1.0], ctx, k);
+                }
             }
         }
     }
 
     /// Trees stand on cells of one size. Where the terrain is coarser than that, each cell borrows its
     /// part of the coarser patch, so the trees do not depend on the terrain's level of detail.
-    fn scatter_coarse(&mut self, i: u32, id: PatchId, part: [f32; 3], ctx: &Ctx) {
+    fn scatter_coarse(&mut self, i: u32, id: PatchId, part: [f32; 3], ctx: &Ctx, k: usize) {
+        let (cell, range) = self.rings[k];
         let frame = PatchFrame::new(id);
         let n = &self.nodes[i as usize];
         let bounds = Bounds::new(&frame, self.radius, n.min_h, n.max_h);
         let dist = ((ctx.cam - bounds.center).length() - bounds.radius).max(0.0);
-        if dist > self.cfg.scatter_range || !bounds.in_view(ctx) {
+        if dist > range || !bounds.in_view(ctx) {
             return;
         }
-        if id.level < self.scatter_level {
+        if id.level < cell {
             let half = part[2] * 0.5;
-            for k in 0..4 {
-                let c = id.child(k);
-                self.scatter_coarse(i, c, [part[0] + half * (c.x & 1) as f32, part[1] + half * (c.y & 1) as f32, half], ctx);
+            for q in 0..4 {
+                let c = id.child(q);
+                self.scatter_coarse(i, c, [part[0] + half * (c.x & 1) as f32, part[1] + half * (c.y & 1) as f32, half], ctx, k);
             }
             return;
         }
-        let d = DrawPatch { id, frame, part, center: (frame.dir * self.radius - ctx.cam).as_vec3(), ..self.draw(i, ctx, 1.0, dist, self.cfg.scatter_range) };
-        self.scatter.push(d);
+        let d = DrawPatch { id, frame, part, center: (frame.dir * self.radius - ctx.cam).as_vec3(), ..self.draw(i, ctx, 1.0, dist, range) };
+        let list = if k == 0 { &mut self.scatter } else { &mut self.groves };
+        list.push(d);
     }
 
     fn draw(&self, i: u32, ctx: &Ctx, fade: f32, dist: f64, end: f64) -> DrawPatch {
