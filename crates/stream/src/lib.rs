@@ -14,7 +14,8 @@ pub const NONE: u32 = u32::MAX;
 pub struct Config {
     pub slots: u32,
     /// A patch is refined when closer than `range` times its children's edge length.
-    /// Below about 4.5 neighbouring levels can meet before they have finished morphing.
+    /// Neighbouring levels must not meet before they have finished morphing:
+    /// 1 + 2.83 / range has to stay below 2 * MORPH_START.
     pub range: f64,
     pub max_level: u8,
     /// New patches per frame.
@@ -34,12 +35,14 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { slots: 2048, range: 4.5, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 2200.0, max_scatter: 64 }
+        Self { slots: 2048, range: 3.6, max_level: 15, budget: 16, max_in_flight: 64, fade: 0.4, look_ahead: 0.6, scatter_edge: 300.0, scatter_range: 1900.0, max_scatter: 96 }
     }
 }
 
+/// Trees can borrow ground that is this many levels coarser than their cells.
+const MAX_COARSER: u8 = 2;
 /// Fraction of a level's range where morphing starts.
-pub const MORPH_START: f32 = 0.85;
+pub const MORPH_START: f32 = 0.9;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
@@ -83,6 +86,11 @@ impl Bounds {
             radius: h.length(),
         }
     }
+    fn in_view(&self, ctx: &Ctx) -> bool {
+        let c = (self.center - ctx.cam).as_vec3().extend(1.0);
+        let reach = |p: &Vec4| self.axes.iter().map(|a| p.truncate().dot(*a).abs()).sum::<f32>();
+        ctx.views.is_empty() || ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -reach(p)))
+    }
 }
 
 struct Node {
@@ -104,6 +112,8 @@ struct Node {
 #[derive(Clone, Copy, Debug)]
 pub struct DrawPatch {
     pub slot: u32,
+    /// For trees: the corner and size of this cell within the patch that holds its ground.
+    pub part: [f32; 3],
     pub id: PatchId,
     pub frame: PatchFrame,
     /// Patch centre (on the sea-level sphere) relative to the head.
@@ -294,19 +304,14 @@ impl Streamer {
         if ang > ctx.horizon + top + 1e-4 {
             return false;
         }
-        if ctx.views.is_empty() {
-            return true;
-        }
-        let c = (n.bounds.center - ctx.cam).as_vec3().extend(1.0);
-        let reach = |p: &Vec4| n.bounds.axes.iter().map(|a| p.truncate().dot(*a).abs()).sum::<f32>();
-        ctx.views.iter().any(|v| v.iter().all(|p| p.dot(c) > -reach(p)))
+        n.bounds.in_view(ctx)
     }
 
     fn visit(&mut self, i: u32, ctx: &Ctx, fade: f32) {
         let n = &self.nodes[i as usize];
         let (dist, closest) = self.distance(n, ctx.cam);
         let vis = self.visible(n, ctx, closest);
-        let level = n.id.level;
+        let (level, n_id) = (n.id.level, n.id);
         let child_range = self.range(level + 1);
         if level == self.scatter_level && vis && dist < self.cfg.scatter_range {
             let d = self.draw(i, ctx, 1.0, dist, self.cfg.scatter_range);
@@ -352,13 +357,39 @@ impl Streamer {
             let end = if level == 0 { f64::from(f32::MAX) } else { self.range(level) };
             let d = self.draw(i, ctx, fade, dist, end);
             self.draws.push(d);
+            if level < self.scatter_level && level + MAX_COARSER >= self.scatter_level && dist < self.cfg.scatter_range {
+                self.scatter_coarse(i, n_id, [0.0, 0.0, 1.0], ctx);
+            }
         }
+    }
+
+    /// Trees stand on cells of one size. Where the terrain is coarser than that, each cell borrows its
+    /// part of the coarser patch, so the trees do not depend on the terrain's level of detail.
+    fn scatter_coarse(&mut self, i: u32, id: PatchId, part: [f32; 3], ctx: &Ctx) {
+        let frame = PatchFrame::new(id);
+        let n = &self.nodes[i as usize];
+        let bounds = Bounds::new(&frame, self.radius, n.min_h, n.max_h);
+        let dist = ((ctx.cam - bounds.center).length() - bounds.radius).max(0.0);
+        if dist > self.cfg.scatter_range || !bounds.in_view(ctx) {
+            return;
+        }
+        if id.level < self.scatter_level {
+            let half = part[2] * 0.5;
+            for k in 0..4 {
+                let c = id.child(k);
+                self.scatter_coarse(i, c, [part[0] + half * (c.x & 1) as f32, part[1] + half * (c.y & 1) as f32, half], ctx);
+            }
+            return;
+        }
+        let d = DrawPatch { id, frame, part, center: (frame.dir * self.radius - ctx.cam).as_vec3(), ..self.draw(i, ctx, 1.0, dist, self.cfg.scatter_range) };
+        self.scatter.push(d);
     }
 
     fn draw(&self, i: u32, ctx: &Ctx, fade: f32, dist: f64, end: f64) -> DrawPatch {
         let n = &self.nodes[i as usize];
         DrawPatch {
             slot: i,
+            part: [0.0, 0.0, 1.0],
             id: n.id,
             frame: n.frame,
             center: (n.frame.dir * self.radius - ctx.cam).as_vec3(),

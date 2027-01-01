@@ -117,6 +117,11 @@ pub struct GpuPatch {
 }
 
 impl GpuPatch {
+    /// Trees use the second tile slot for the place of their cell in a coarser patch.
+    pub fn for_trees(d: &DrawPatch) -> Self {
+        let [x, y, size] = d.part;
+        Self { tile_small: [x, y, size, 0.0], ..Self::new(d) }
+    }
     pub fn new(d: &DrawPatch) -> Self {
         let f = &d.frame;
         // Tile coordinates keep their fraction only, so they stay precise at every level.

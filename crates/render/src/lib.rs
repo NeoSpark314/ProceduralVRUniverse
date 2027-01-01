@@ -558,7 +558,7 @@ impl Renderer {
         g.time = [(frame.time % 1e5) as f32, frame.style.exposure, (self.format.remove_srgb_suffix() == self.format) as u32 as f32, self.variants.haze_per_pixel as u32 as f32];
         g.opts = [MORPH_START, 0.0, self.variants.debug_levels as u32 as f32, 0.0009];
         let s = frame.style;
-        g.style = [s.sun_tint.extend(s.saturation).to_array(), [s.strata, s.tree_size, frame.scatter.first().map_or(2200.0, |d| d.morph_end), 0.0], s.dusk.extend(0.0).to_array(), s.glow.extend(0.0).to_array()];
+        g.style = [s.sun_tint.extend(s.saturation).to_array(), [s.strata, s.tree_size, frame.scatter.first().map_or(1900.0, |d| d.morph_end), 0.0], s.dusk.extend(0.0).to_array(), s.glow.extend(0.0).to_array()];
         g.sun_pos = (-frame.head).as_vec3().extend(0.0).to_array();
         let sun = (-frame.head).normalize();
         let sun_cos = (1.0 - (frame.system.sun_radius / frame.head.length()).powi(2)).sqrt() as f32;
@@ -614,7 +614,7 @@ impl Renderer {
         self.read_tree_count();
         self.scatter_count = if self.variants.trees { frame.scatter.len().min(MAX_SCATTER) as u32 } else { 0 };
         if self.scatter_count > 0 {
-            let v: Vec<GpuPatch> = frame.scatter[..self.scatter_count as usize].iter().map(GpuPatch::new).collect();
+            let v: Vec<GpuPatch> = frame.scatter[..self.scatter_count as usize].iter().map(GpuPatch::for_trees).collect();
             self.queue.write_buffer(&self.scatter, 0, bytemuck::cast_slice(&v));
             self.queue.write_buffer(&self.tree_args, 0, bytemuck::cast_slice(&[TREE_VERTS, 0u32, 0, 0]));
             let mut seen = [0u32; 36];

@@ -35,8 +35,10 @@ fn grow_trees(@builtin(global_invocation_id) id: vec3u) {
     let seed = bitcast<u32>(p.tile_big.w) + k * 7919u;
     let r1 = rand2(seed); let r2 = rand2(seed ^ 0x5bd1e995u);
     let q = (vec2f(f32(k % 16u), f32(k / 16u)) + r1) * 2.0;
-    let c = vec2u(min(q, vec2f(31.0)));
-    let f = q - vec2f(c);
+    // Where that is in the patch that holds the ground.
+    let at = p.tile_small.xy * 32.0 + q * p.tile_small.z;
+    let c = vec2u(min(at, vec2f(31.0)));
+    let f = at - vec2f(c);
     let i = p.slot * 1089u + c.y * 33u + c.x;
     let a = pool[i];
     let h = mix(mix(a.height, pool[i + 1u].height, f.x), mix(pool[i + 33u].height, pool[i + 34u].height, f.x), f.y);
